@@ -117,7 +117,7 @@ while (!finished && !problem && Date.now() - start < limit) {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(50);
   } else if (!s.waiting || s.ai) {
-    if (pace === 'Normal' && turns === 4) await once('rival-turn', 0);
+    if (pace === 'Normal' && s.ai && turns >= 4) await once('rival-turn', 0);
     await page.waitForTimeout(40);
   } else if (s.empty) {
     await once('no-chits');

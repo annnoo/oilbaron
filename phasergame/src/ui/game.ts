@@ -803,7 +803,7 @@ export class GameScreen {
       const frame = (t: number): void => {
         if (!el.isConnected) return;
         const q = Math.min(1, (t - t0) / 480);
-        el.textContent = money(q < 1 ? Math.round(from + (to - from) * (1 - (1 - q) ** 3)) : to);
+        el.textContent = (k.startsWith('p-') ? rate : money)(q < 1 ? Math.round(from + (to - from) * (1 - (1 - q) ** 3)) : to);
         if (q < 1) requestAnimationFrame(frame);
       };
       requestAnimationFrame(frame);
