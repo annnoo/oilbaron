@@ -1,12 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import {
-  soundEffects,
-  playClick,
-  playFoundCompany,
-  playMergerAlert,
-  playCashChime,
-  playVictoryFanfare,
-} from '../audio';
+import { soundEffects } from '../audio';
 
 describe('AudioSynthesizer', () => {
   beforeEach(() => {
@@ -25,11 +18,11 @@ describe('AudioSynthesizer', () => {
   });
 
   it('safely handles playback calls in non-browser/node environment without throwing', () => {
-    expect(() => playClick()).not.toThrow();
-    expect(() => playFoundCompany()).not.toThrow();
-    expect(() => playMergerAlert()).not.toThrow();
-    expect(() => playCashChime()).not.toThrow();
-    expect(() => playVictoryFanfare()).not.toThrow();
+    expect(() => soundEffects.click()).not.toThrow();
+    expect(() => soundEffects.foundCompany()).not.toThrow();
+    expect(() => soundEffects.mergerAlert()).not.toThrow();
+    expect(() => soundEffects.cashChime()).not.toThrow();
+    expect(() => soundEffects.victoryFanfare()).not.toThrow();
   });
 
   it('safely handles playback calls when muted', () => {

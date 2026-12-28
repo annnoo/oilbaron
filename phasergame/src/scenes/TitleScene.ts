@@ -1,161 +1,140 @@
 import Phaser from 'phaser';
-import { Button } from '../ui/Button';
+import { raster } from '../art/textures';
+import { buildingSvg, beamSvg, wildcatSvg } from '../art/buildings';
+import { settings } from '../game/settings';
+
+/** Evening panorama behind the title and the final ranking. */
+const sky = (): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMax slice"><defs><linearGradient id="s" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1f3d4a"/><stop offset=".38" stop-color="#5d7a72"/><stop offset=".6" stop-color="#e2a65a"/><stop offset=".74" stop-color="#f6cf86"/></linearGradient><radialGradient id="g"><stop offset="0" stop-color="#fff0bf"/><stop offset=".22" stop-color="#ffdf94" stop-opacity=".85"/><stop offset="1" stop-color="#ffcf75" stop-opacity="0"/></radialGradient></defs><rect width="1920" height="1080" fill="url(#s)"/>${rays()}<circle cx="1290" cy="700" r="520" fill="url(#g)"/><circle cx="1290" cy="700" r="112" fill="#fff1c4"/><g fill="#fbe3ad" opacity=".5"><path d="M120 300q90-50 190-22 60-60 160-22 90-20 130 44H110zM1430 210q70-40 160-18 70-44 150 0 60-4 90 34h-420zM760 130q60-34 130-14 60-26 110 14l40 20H730z"/></g></svg>`;
+function rays(): string {
+  let s = '<g fill="#fff0bf" opacity=".12">';
+  for (let i = 0; i < 18; i++) {
+    const a = (i / 18) * Math.PI * 2;
+    const b = a + 0.12;
+    const p = (t: number): string => `${1290 + Math.cos(t) * 1900} ${700 + Math.sin(t) * 1900}`;
+    s += `<path d="M1290 700 ${p(a)} ${p(b)}z"/>`;
+  }
+  return `${s}</g>`;
+}
+const far = (): string => {
+  const tower = (x: number, y: number, h: number): string => {
+    const w = h * 0.3;
+    let s = `M${x - w / 2} ${y} ${x - w / 9} ${y - h}h${w / 4.5}L${x + w / 2} ${y}`;
+    for (let i = 0; i < 4; i++) {
+      const a = y - (h * i) / 4;
+      const b = y - (h * (i + 1)) / 4;
+      const f = (v: number): number => (w / 2) * (1 - ((y - v) / h) * 0.78);
+      s += `M${x - f(a)} ${a} ${x + f(b)} ${b}M${x + f(a)} ${a} ${x - f(b)} ${b}`;
+    }
+    return s;
+  };
+  let t = '';
+  [90, 210, 300, 470, 610, 700, 880, 1010, 1100, 1480, 1590, 1730, 1840].forEach((x, i) => (t += tower(x, 800 - ((i * 37) % 26), 96 + ((i * 53) % 74))));
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080"><path fill="#9c6b4a" d="M0 760 180 700h170l60 40 210 6 90-70h230l70 66 240 8 160-90h220l80 84 210-10v340H0z"/><path fill="none" stroke="#4b2c1d" stroke-width="5" d="${t}"/><path fill="#6d4329" d="M0 806q260-46 560-10t620-6 740 8v282H0z"/></svg>`;
+};
+const near = (): string =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080"><path fill="#4a2b19" d="M0 912q340-66 760-28t700-14 460 0v210H0z"/><path fill="#2c180d" d="M0 1002q420-46 900-14t1020-10v102H0z"/><g fill="none" stroke="#2c180d" stroke-width="7"><path d="M0 958h1920"/></g><g fill="#2c180d">${Array.from({ length: 16 }, (_, i) => `<rect x="${i * 124 + 20}" y="930" width="11" height="62"/>`).join('')}</g></svg>`;
 
 export class TitleScene extends Phaser.Scene {
+  private layers: { o: Phaser.GameObjects.Components.Transform; x: number; y: number; k: number }[] = [];
+  private beam: Phaser.GameObjects.Image | null = null;
+  private mx = 0;
+
   constructor() {
     super('TitleScene');
   }
 
-  create() {
-    const { width, height } = this.scale;
-
-    // Dark seismic grid backdrop
-    this.add.rectangle(width / 2, height / 2, width, height, 0x050814);
-
-    // Decorative grid lines
-    const graphics = this.add.graphics();
-    graphics.lineStyle(1, 0x0e243a, 0.4);
-    for (let x = 0; x < width; x += 40) {
-      graphics.moveTo(x, 0);
-      graphics.lineTo(x, height);
-    }
-    for (let y = 0; y < height; y += 40) {
-      graphics.moveTo(0, y);
-      graphics.lineTo(width, y);
-    }
-    graphics.strokePath();
-
-    // Classic title logo or banner
-    if (this.textures.exists('classic_title')) {
-      const banner = this.add.image(width / 2, 140, 'classic_title');
-      banner.setScale(Math.min(1.2, (width * 0.7) / banner.width));
-    }
-
-    // Title Title Heading
-    this.add.text(width / 2, 240, 'OIL BARON', {
-      fontFamily: 'Chakra Petch, sans-serif',
-      fontSize: '56px',
-      fontStyle: 'bold',
-      color: '#38bdf8',
-      stroke: '#0369a1',
-      strokeThickness: 3,
-    }).setOrigin(0.5);
-
-    // Subtitle
-    this.add.text(width / 2, 290, 'TACTICAL PETROLEUM EXPLORATION SIMULATION', {
-      fontFamily: 'Chakra Petch, sans-serif',
-      fontSize: '15px',
-      color: '#94a3b8',
-      letterSpacing: 4,
-    }).setOrigin(0.5);
-
-    // Buttons
-    const startY = 370;
-    const spacing = 65;
-
-    new Button(this, {
-      x: width / 2,
-      y: startY,
-      width: 280,
-      height: 52,
-      text: '▶  NEW GAME',
-      backgroundColor: 0x166534,
-      hoverColor: 0x15803d,
-      strokeColor: 0x4ade80,
-      onClick: () => {
-        this.scene.start('GameScene');
-      },
+  create(data: { victory?: boolean }): void {
+    this.layers = [];
+    this.beam = null;
+    const { width: w, height: h } = this.scale;
+    const s = Math.max(w / 1920, h / 1080);
+    const X = (x: number): number => w / 2 + (x - 960) * s;
+    const Y = (y: number): number => h - (1080 - y) * s;
+    this.cameras.main.setBackgroundColor('#1f3d4a');
+    const need: [string, string][] = [
+      ['t-sky', sky()],
+      ['t-far', far()],
+      ['t-near', near()],
+      ['wildcat', wildcatSvg()],
+      ['derrick-american', buildingSvg('american', 'derrick')],
+      ['pump-imperial', buildingSvg('imperial', 'pump')],
+      ['beam-imperial', beamSvg('imperial')],
+      ['tanks-weemoco', buildingSvg('weemoco', 'tanks')],
+      ['refinery-supra', buildingSvg('supra', 'refinery')],
+      ['hq2-arabian', buildingSvg('arabian', 'hq2')],
+    ];
+    void Promise.all(
+      need.map(async ([k, svg]) => {
+        if (this.textures.exists(k)) return;
+        const c = await raster(svg);
+        if (!this.textures.exists(k)) this.textures.addCanvas(k, c);
+      }),
+    ).then(() => {
+      if (!this.scene.isActive()) return;
+      const put = (k: string, x: number, y: number, size: number, par: number): Phaser.GameObjects.Image => {
+        const o = this.add.image(X(x), Y(y), k).setOrigin(0.5, 1).setScale(size * s);
+        this.layers.push({ o, x: o.x, y: o.y, k: par });
+        return o;
+      };
+      put('t-sky', 960, 1080, 1, 0);
+      put('t-far', 960, 1080, 1.02, 4);
+      put('refinery-supra', 1500, 905, 0.78, 8);
+      put('hq2-arabian', 1650, 912, 0.7, 8);
+      put('wildcat', 330, 905, 0.72, 8);
+      put('t-near', 960, 1080, 1.03, 10);
+      put('tanks-weemoco', 1385, 990, 1.05, 14);
+      put('pump-imperial', 1130, 1000, 1.05, 14);
+      this.beam = put('beam-imperial', 1132, 1000 - 182 * 1.05 + 67, 1.05, 14);
+      this.beam.setOrigin(0.5, 0.5).setY(Y(1000 - 182 * 1.05));
+      this.layers[this.layers.length - 1]!.y = this.beam.y;
+      const big = put('derrick-american', 1640, 1040, 1.65, 18);
+      if (!this.textures.exists('dot')) return;
+      this.gush(big, s, Boolean(data?.victory));
+      const smoke = this.add.particles(X(1560), Y(905 - 300 * 0.78), 'dot', {
+        lifespan: 5200,
+        frequency: settings.motion === 'full' ? 260 : -1,
+        speedY: { min: -34, max: -18 },
+        speedX: { min: 8, max: 26 },
+        scale: { start: 0.4 * s, end: 3.4 * s },
+        alpha: { start: 0.28, end: 0 },
+        tint: 0x3a2c24,
+      });
+      this.children.moveBelow(smoke, big);
     });
-
-    new Button(this, {
-      x: width / 2,
-      y: startY + spacing,
-      width: 280,
-      height: 52,
-      text: '💾  LOAD GAME',
-      backgroundColor: 0x1e293b,
-      hoverColor: 0x334155,
-      strokeColor: 0x64748b,
-      onClick: () => {
-        this.scene.launch('SaveLoadScene', { mode: 'load', returnScene: 'TitleScene' });
-      },
-    });
-
-    new Button(this, {
-      x: width / 2,
-      y: startY + spacing * 2,
-      width: 280,
-      height: 52,
-      text: '📜  HOW TO PLAY',
-      backgroundColor: 0x1e293b,
-      hoverColor: 0x334155,
-      strokeColor: 0x64748b,
-      onClick: () => {
-        this.showHowToPlayModal();
-      },
-    });
-
-    // Version footer
-    this.add.text(width / 2, height - 30, 'OIL BARON CLASSICAL RE-CREATION · PHASER 3 ENGINE · ESC FOR PAUSE MENU', {
-      fontFamily: 'Chakra Petch, sans-serif',
-      fontSize: '12px',
-      color: '#475569',
-    }).setOrigin(0.5);
+    this.input.on('pointermove', (p: Phaser.Input.Pointer) => (this.mx = p.x / w - 0.5));
   }
 
-  private showHowToPlayModal() {
-    const { width, height } = this.scale;
-    const modal = this.add.container(width / 2, height / 2);
-
-    const overlay = this.add.rectangle(0, 0, width, height, 0x000000, 0.7)
-      .setInteractive();
-
-    const panel = this.add.rectangle(0, 0, 680, 420, 0x0a1220)
-      .setStrokeStyle(2, 0x38bdf8);
-
-    const title = this.add.text(0, -170, 'FIELD OPERATIONS MANUAL', {
-      fontFamily: 'Chakra Petch, sans-serif',
-      fontSize: '22px',
-      fontStyle: 'bold',
-      color: '#38bdf8',
-    }).setOrigin(0.5);
-
-    const guideText = [
-      '• SURVEY & DRILL: Select a coordinate lease from your concessions rack and drill a well.',
-      '• FORM CONGLOMERATES: Placing adjacent solitary wells allows founding a new petroleum giant.',
-      '• EXPAND & MERGE: Connecting company oil fields triggers corporate mergers.',
-      '  The smaller company is acquired; shareholders receive generous cash bonuses.',
-      '• EQUITY MARKETS: Acquire up to 3 shares per turn, or liquidate holdings for emergency cash.',
-      '• VICTORY: Build maximum net worth through petroleum empire domination!',
-      '',
-      'KEYBOARD SHORTCUTS:',
-      '• [ESC] opens the classical Pause Menu anytime during play.',
-      '• [SPACE] drills selected well or passes turn.',
-    ].join('\n');
-
-    const body = this.add.text(-300, -120, guideText, {
-      fontFamily: 'Inter, sans-serif',
-      fontSize: '14px',
-      color: '#cbd5e1',
-      lineSpacing: 7,
-      wordWrap: { width: 600 },
+  private gush(big: Phaser.GameObjects.Image, s: number, victory: boolean): void {
+    if (settings.motion !== 'full') return;
+    const x = big.x - 10 * 1.65 * s;
+    const y = big.y - 400 * 1.65 * s;
+    this.add.particles(x, y, 'dot', {
+      lifespan: 1900,
+      frequency: 16,
+      quantity: victory ? 4 : 2,
+      speed: { min: 330 * s, max: (victory ? 760 : 520) * s },
+      angle: { min: 255, max: 285 },
+      gravityY: 640 * s,
+      scale: { start: 0.5 * s, end: 0.95 * s },
+      alpha: { start: 1, end: 0.35 },
+      tint: 0x1b120c,
     });
+    if (victory)
+      this.add.particles(0, -20, 'dot', {
+        x: { min: 0, max: this.scale.width },
+        lifespan: 6000,
+        frequency: 60,
+        speedY: { min: 90 * s, max: 210 * s },
+        speedX: { min: -20, max: 20 },
+        scale: { min: 0.2 * s, max: 0.5 * s },
+        tint: [0xffd257, 0xe8b23a, 0xfff0bf],
+      });
+  }
 
-    modal.add([overlay, panel, title, body]);
-
-    const closeBtn = new Button(this, {
-      x: 0,
-      y: 160,
-      width: 180,
-      height: 40,
-      text: 'CLOSE',
-      backgroundColor: 0x0284c7,
-      hoverColor: 0x0369a1,
-      strokeColor: 0x38bdf8,
-      onClick: () => {
-        modal.destroy();
-      },
-    });
-    modal.add(closeBtn);
+  override update(time: number): void {
+    if (settings.motion !== 'full') return;
+    if (this.beam) this.beam.rotation = Math.sin(time * 0.0017) * 0.2;
+    for (const l of this.layers) l.o.x += (l.x - this.mx * l.k * 2 - l.o.x) * 0.06;
   }
 }

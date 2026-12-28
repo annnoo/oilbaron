@@ -10,9 +10,12 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@fontsource/alfa-slab-one": "^6.0.1",
+    "@fontsource/zilla-slab": "^6.0.0",
     "phaser": "^3.88.2"
   },
   "devDependencies": {
+    "playwright-core": "^1.66.1",
     "typescript": "^5.6.3",
     "vite": "^5.4.10",
     "vitest": "^2.1.4"
