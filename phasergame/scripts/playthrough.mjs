@@ -4,7 +4,10 @@
  *   npm run build && npm run preview -- --port 5190 &
  *   npm run playthrough -- --url http://localhost:5190/ --size 1280x720 --mode first|new --out shots/
  *
- * It fails when a console error appears, when no legal move is offered, or when the
+ * More options: --humans 2 (seats played by hand), --rivals 2 (computer seats), --chits 7,
+ * --prefer merge|found (which chits the script likes best), --pace Normal, --limit seconds.
+ *
+ * It fails when a console error appears, when neither placing nor discarding is offered, or when the
  * final ranking is not reached. Set CHROMIUM to use another browser than /usr/bin/chromium.
  */
 import { mkdirSync } from 'node:fs';
@@ -19,6 +22,10 @@ const [width, height] = arg('size', '1280x720').split('x').map(Number);
 const mode = arg('mode', 'new');
 const out = arg('out', null);
 const pace = arg('pace', 'Instant');
+const humans = Number(arg('humans', '1'));
+const rivals = Number(arg('rivals', '3'));
+const chits = arg('chits', null);
+const likes = arg('prefer', 'merge') === 'found' ? ['found', 'lone', 'grow', 'merge'] : ['merge', 'found', 'grow', 'lone'];
 const limit = Number(arg('limit', '240')) * 1000;
 if (out) mkdirSync(out, { recursive: true });
 
@@ -50,6 +57,7 @@ const state = () =>
       waiting: app.waiting,
       phase: s?.phase,
       ai: s?.players[s.activePlayerIndex].isAi,
+      empty: s?.phase === 'place_tile' && s.players[s.activePlayerIndex].hand.length === 0,
       companies: s ? Object.values(s.companies).filter((c) => c.isActive).length : 0,
     };
   });
@@ -64,6 +72,8 @@ if (mode === 'first') await click('text=First game');
 else {
   await click('text=New game');
   await once('new-game');
+  for (let i = 0; i < 6; i++) await click(`.ng-p li:nth-child(${i + 1}) .seg >> text=${i < humans ? 'Human' : i < humans + rivals ? (i % 2 ? 'Smart' : 'Dumb') : 'None'}`);
+  if (chits) await page.fill('#o-chits', chits);
   await click('#ng-start');
 }
 await page.waitForSelector('.game');
@@ -74,6 +84,9 @@ const start = Date.now();
 let turns = 0;
 let finished = false;
 let problem = null;
+let ownDisposals = 0;
+let darkTurns = 0;
+
 while (!finished && !problem && Date.now() - start < limit) {
   const s = await state();
   if (s.dialog === 'The game is over') {
@@ -90,20 +103,24 @@ while (!finished && !problem && Date.now() - start < limit) {
     await once('merger', 1500);
     await click('.merger .btn.primary');
   } else if (s.dialog?.includes('old shares')) {
+    ownDisposals++;
     await once('old-shares');
     await click('.dispose .btn.primary');
-  } else if (s.dialog?.includes('survives')) {
-    await once('survivor');
-    await click('.card');
+  } else if (s.dialog === 'Next player') {
+    await once('next-player');
+    await click('.dlg .btn.primary');
   } else if (s.dialog) {
     await page.keyboard.press('Escape');
     await page.waitForTimeout(50);
   } else if (!s.waiting || s.ai) {
     if (pace === 'Normal' && turns === 4) await once('rival-turn', 0);
     await page.waitForTimeout(40);
+  } else if (s.empty) {
+    await once('no-chits');
+    await click('#b-end');
   } else if (s.phase === 'place_tile') {
     if (mode === 'first' && turns < 4) await once(`lesson-${turns + 1}`, 1800);
-    const kinds = ['.chit.glow', '.chit.merge', '.chit.found', '.chit.grow', '.chit.lone'];
+    const kinds = ['.chit.glow', ...likes.map((k) => `.chit.${k}`)];
     let sel = null;
     for (const k of kinds) if (!sel && (await has(k))) sel = `${k} >> nth=0`;
     if (sel) {
@@ -114,16 +131,21 @@ while (!finished && !problem && Date.now() - start < limit) {
       await click('#b-place');
       turns++;
     } else {
-      await click('.chit >> nth=0');
-      await once('blocked');
-      if (await page.isEnabled('#b-discard')) await click('#b-discard');
-      else problem = 'no legal move offered';
+      darkTurns++;
+      await once('dark-chits', 1700);
+      await click('.chit.blocked >> nth=0');
+      await once('dark-chit-chosen');
+      if (await page.isEnabled('#b-discard')) {
+        await click('#b-discard');
+        turns++;
+      } else problem = 'neither placing nor discarding is offered';
     }
   } else if (s.phase === 'buy_shares') {
     if (s.companies && (turns % 2 === 0 || (await has('.co.glow')))) {
       await click('#b-trade2');
       if (await has('.quick .btn')) {
-        await page.locator('.quick .btn').last().click();
+        const amounts = page.locator('.quick .btn');
+        await amounts.nth(Math.max(0, (await amounts.count()) - 2)).click();
         if (s.companies > 2) await once('share-market');
         await click('#trade-go');
         await page.waitForFunction(() => window.oilBaron.waiting);
@@ -138,7 +160,7 @@ while (!finished && !problem && Date.now() - start < limit) {
 await browser.close();
 const secs = Math.round((Date.now() - start) / 1000);
 if (!finished && !problem) problem = `no final ranking after ${secs}s`;
-console.log(`${mode} ${width}x${height}: ${finished ? 'reached the final ranking' : 'NOT finished'} after ${turns} own turns, ${secs}s, ${errors.length} console errors`);
+console.log(`${mode} ${width}x${height}: ${finished ? 'reached the final ranking' : 'NOT finished'} after ${turns} own turns, ${secs}s, ${ownDisposals} mergers with own shares, ${darkTurns} turns with only dark chits, ${errors.length} console errors`);
 if (problem) console.error(problem);
 errors.forEach((e) => console.error(e));
 process.exit(problem || errors.length ? 1 : 0);

@@ -391,3 +391,7 @@ input[type='text'], .opt input { background: #fffaea; border: .12rem solid var(-
 .calm *, .calm *::before, .calm *::after { animation-duration: .01s !important; transition-duration: .01s !important; }
 .calm .banner, .calm .float, .calm .delta { animation: calmshow 1.6s forwards !important; } @keyframes calmshow { 0%, 90% { opacity: 1; } 100% { opacity: 0; } }
 .calm .glow { animation: none !important; box-shadow: 0 0 0 .28rem #ffc53a; }
+
+.chit.gone { background: rgb(20 10 4 / .35); border: .1rem dashed #a98a55; box-shadow: none; pointer-events: none; }
+.slot:disabled { opacity: .6; cursor: not-allowed; }
+.old { margin-left: .5rem; padding: .05rem .45rem; border-radius: 1rem; background: #7a2415; color: #fff8e6; font-size: .78rem; font-style: normal; font-weight: 600; }

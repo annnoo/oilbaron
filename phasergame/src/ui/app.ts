@@ -1,7 +1,7 @@
 import type Phaser from 'phaser';
 import { soundEffects as sfx } from '../assets/audio';
-import { deleteLocalStorageSaveSlot, listLocalStorageSaveSlots, loadFromLocalStorage, saveToLocalStorage } from '../engine/persistence';
-import { defaultConfig, endReason, money, newGame, ranking, worth, type GameConfig, type GameState, type PlayerInit } from '../game/rules';
+import { SAVE_FORMAT_VERSION, SAVE_SLOT_PREFIX, deleteLocalStorageSaveSlot, listLocalStorageSaveSlots, loadFromLocalStorage, saveToLocalStorage } from '../engine/persistence';
+import { defaultConfig, endReason, joinNames, money, newGame, rankOf, ranking, worth, type GameConfig, type GameState, type PlayerInit } from '../game/rules';
 import { Session, type LogEntry, type SessionExtras } from '../game/session';
 import { onSettings, readJson, setSetting, settings, writeJson, type Settings, type Speed } from '../game/settings';
 import { rivalScript, tutorialGame } from '../game/tutorial';
@@ -13,6 +13,8 @@ import { newGameDialog, optionsShown, type Setup } from './newgame';
 import { companyInfo, warRoom, wealthChart } from './stats';
 
 const AUTO = 'autosave';
+/** Setups from before the rules were corrected hold values the original does not allow, so they have their own key. */
+const SETUP = 'oilbaron_setup_2';
 const extraKey = (slot: string): string => `oilbaron_extra_${slot}`;
 interface Extra {
   session: SessionExtras;
@@ -24,7 +26,7 @@ interface Extra {
 export class App {
   private ui = document.getElementById('ui')!;
   private screen: GameScreen | null = null;
-  private setup: Setup | null = readJson<Setup>('oilbaron_last_setup');
+  private setup: Setup | null = readJson<Setup>(SETUP);
   private overlay: HTMLElement | null = null;
 
   constructor(private game: Phaser.Game) {
@@ -85,7 +87,7 @@ export class App {
   newGame(): void {
     newGameDialog(this.setup, (setup) => {
       this.setup = setup;
-      writeJson('oilbaron_last_setup', setup);
+      writeJson(SETUP, setup);
       this.again();
     });
   }
@@ -94,7 +96,7 @@ export class App {
     if (!this.setup) return this.newGame();
     const { config, players, hide } = this.setup;
     const humans = players.filter((p) => p.kind === 'human').length;
-    const list: PlayerInit[] = players.filter((p) => p.kind !== 'none').map((p, i) => ({ id: `p${i + 1}`, name: humans > 1 && p.name.trim() === 'You' ? 'Player 1' : p.name.trim(), isAi: p.kind !== 'human', aiDifficulty: p.kind === 'human' ? undefined : (p.kind as 'dumb' | 'smart') }));
+    const list: PlayerInit[] = players.filter((p) => p.kind !== 'none').map((p, i) => ({ id: `p${i + 1}`, name: humans > 1 && p.name.trim().toLowerCase() === 'you' ? `Player ${i + 1}` : p.name.trim(), isAi: p.kind !== 'human', aiDifficulty: p.kind === 'human' ? undefined : (p.kind as 'dumb' | 'smart') }));
     void this.play(newGame(config, list), { hideAfterPlacement: hide });
   }
   startTutorial(): void {
@@ -152,15 +154,15 @@ export class App {
     const list = ranking(s);
     const top = worth(s, list[0]!);
     const count = (id: string, kind: LogEntry['kind']): number => log.filter((e) => e.playerId === id && e.kind === kind).length;
-    // Equal fortunes share a rank.
-    const rank = (i: number): number => list.findIndex((p) => worth(s, p) === worth(s, list[i]!)) + 1;
+    const rank = (i: number): number => rankOf(s, list[i]!.id);
     const winner = list[0]!;
+    const tied = list.filter((_, i) => rank(i) === 1);
     this.mount(
       h('main', { class: 'finale' }, h('section', { class: 'paper sheet' },
-        h('header', null, playerHat(s, winner, 'xxl'), h('div', null, h('small', null, 'The richest baron of the field'), h('h1', null, winner.name === 'You' ? 'You win!' : `${winner.name} wins`))),
+        h('header', null, playerHat(s, winner, 'xxl'), h('div', null, h('small', null, tied.length > 1 ? 'Equally rich' : 'The richest baron of the field'), h('h1', null, tied.length > 1 ? `${joinNames(tied.map((p) => p.name))} win` : winner.name === 'You' ? 'You win!' : `${winner.name} wins`))),
         h('div', { class: 'fin' },
           h('table', { class: 'tbl final' }, h('thead', null, h('tr', null, ['Rank', 'Name', 'Wealth', 'Founded', 'Bonuses'].map((t) => h('th', null, t)))),
-            h('tbody', null, list.map((p, i) => h('tr', { class: i === 0 ? 'win' : '', style: `animation-delay:${0.3 + (list.length - i) * 0.25}s` }, h('td', null, h('span', { class: `rank r${rank(i)}` }, rank(i))), h('td', null, playerHat(s, p), p.name), h('td', null, h('b', null, money(worth(s, p))), h('div', { class: 'bar', style: `--w:${(100 * worth(s, p)) / Math.max(1, top)}%` }, h('i', null))), h('td', null, count(p.id, 'found')), h('td', null, count(p.id, 'bonus')))))),
+            h('tbody', null, list.map((p, i) => h('tr', { class: rank(i) === 1 ? 'win' : '', style: `animation-delay:${0.3 + (list.length - i) * 0.25}s` }, h('td', null, h('span', { class: `rank r${rank(i)}` }, rank(i))), h('td', null, playerHat(s, p), p.name), h('td', null, h('b', null, money(worth(s, p))), h('div', { class: 'bar', style: `--w:${(100 * worth(s, p)) / Math.max(1, top)}%` }, h('i', null))), h('td', null, count(p.id, 'found')), h('td', null, count(p.id, 'bonus')))))),
           h('div', null, h('h3', null, 'Wealth over the game'), wealthChart(s, worths))),
         h('footer', { class: 'row end' }, button('Main menu', () => this.title()), button('New game', () => this.newGame()), button('Play again', () => this.again(), { primary: true })))),
     );
@@ -200,13 +202,13 @@ export class App {
       body.replaceChildren(h('p', null, 'Let the computer take over a seat, or take over a computer’s seat yourself.'), h('ul', { class: 'seats' }, s.players.map((p, i) => {
         const now = i === s.activePlayerIndex;
         const wait = ses.isSwitching(i);
-        const no = wait ? 'Changes at the next turn.' : !p.isAi && blanks ? 'Not possible while blank chits are in the game.' : !p.isAi && now && s.phase !== 'place_tile' ? 'Only before a chit has been placed.' : !p.isAi && ses.humans === 1 ? 'You are the last human. The computer would play alone.' : '';
+        const no = wait ? 'Changes after this turn.' : !p.isAi && blanks ? 'Not possible while blank chits are in the game.' : !p.isAi && !(now && s.phase === 'place_tile') ? 'Only on their own turn, before a chit is placed.' : !p.isAi && ses.humans === 1 ? 'You are the last human. The computer would play alone.' : '';
         return h('li', null, playerHat(s, p), h('b', null, p.name), h('span', null, p.isAi ? 'computer' : 'human'), h('small', null, no), button(p.isAi ? 'Change to human' : 'Change to computer', () => {
           ses.setSeat(i, !p.isAi);
           draw();
           sc.render();
           if (!ses.busy && !p.isAi) { closeAllModals(); void ses.run(); }
-        }, { small: true, disabled: wait || (!p.isAi && (blanks || (now && s.phase !== 'place_tile'))) }));
+        }, { small: true, disabled: wait || (!p.isAi && (blanks || ses.busy || !now || s.phase !== 'place_tile')) }));
       })));
     };
     draw();
@@ -235,7 +237,12 @@ export class App {
     if (ok) writeJson(extraKey(slot), { session: ses.extras(), hide: sc.hide, setup: this.setup } satisfies Extra);
     return ok;
   }
+  /** Saves from before the rules were corrected cannot be continued. */
+  private outdated(slot: string): boolean {
+    return readJson<{ version?: number }>(SAVE_SLOT_PREFIX + slot)?.version !== SAVE_FORMAT_VERSION;
+  }
   private readSlot(slot: string): { state: GameState; extra: Extra | null } | null {
+    if (this.outdated(slot)) return null;
     const state = loadFromLocalStorage(slot);
     return state && state.phase !== 'game_over' ? { state, extra: readJson<Extra>(extraKey(slot)) } : null;
   }
@@ -261,14 +268,17 @@ export class App {
       };
       body.replaceChildren(
         mode === 'save' ? h('form', { class: 'row saver', onsubmit: (e: Event) => { e.preventDefault(); save(); } }, input, button('Save', save, { primary: true })) : '',
+        mode === 'load' && slots.some((x) => this.outdated(x.slot))
+          ? h('p', { class: 'why' }, 'Games marked “old rules” were saved before this version took over the exact rules of the original. Board, prices and hands no longer fit, so they cannot be continued. You can delete them.')
+          : '',
         slots.length
           ? h('ul', { class: 'slots' }, slots.map((x) => h('li', null,
-              h('button', { type: 'button', class: 'slot', onclick: () => {
+              h('button', { type: 'button', class: 'slot', disabled: mode === 'load' && this.outdated(x.slot), onclick: () => {
                 if (mode === 'save') return void (input.value = x.slot);
                 const g = this.readSlot(x.slot);
                 if (g) this.resume(g);
-                else toast('This saved game cannot be opened. It may come from another version.', 'warn');
-              } }, h('b', null, x.slot === AUTO ? 'Last turn (automatic)' : x.slot), h('small', null, `${x.players.join(', ')} · ${new Date(x.date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}`)),
+                else toast('This saved game cannot be opened. The file is damaged.', 'warn');
+              } }, h('b', null, x.slot === AUTO ? 'Last turn (automatic)' : x.slot, this.outdated(x.slot) && h('em', { class: 'old' }, 'old rules')), h('small', null, `${x.players.join(', ')} · ${new Date(x.date).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}`)),
               button('Delete', () => confirmBox('Delete saved game?', `“${x.slot === AUTO ? 'Last turn (automatic)' : x.slot}” will be gone for good.`, 'Delete', () => { deleteLocalStorageSaveSlot(x.slot); localStorage.removeItem(extraKey(x.slot)); draw(); }), { small: true }))))
           : h('p', { class: 'empty' }, mode === 'load' ? 'There are no saved games yet.' : 'No saved games yet. This will be the first.'));
       if (mode === 'save') input.focus();

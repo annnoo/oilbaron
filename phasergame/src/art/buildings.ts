@@ -156,7 +156,7 @@ export function buildingSvg(id: string, what: Structure | 'hq0' | 'hq1' | 'hq2' 
 }
 export const wildcatSvg = wildcat;
 
-/** Head office stage by company size, relative to the size the engine calls safe where it has one. */
+/** Head office stage by company size. */
 export function officeStage(size: number): number {
   return size >= 22 ? 3 : size >= 11 ? 2 : size >= 5 ? 1 : 0;
 }

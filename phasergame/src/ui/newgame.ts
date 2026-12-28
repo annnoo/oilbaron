@@ -1,6 +1,6 @@
 import { hatSvg } from '../art/emblems';
 import { seatColor } from '../art/palette';
-import { LIMITS, defaultConfig, money, num, purchaseCap, withPurchaseCap, type GameConfig } from '../game/rules';
+import { LIMITS, defaultConfig, money, num, purchaseCap, type GameConfig } from '../game/rules';
 import { button, h, modal, segmented, toast } from './dom';
 
 type Kind = 'none' | 'human' | 'dumb' | 'smart';
@@ -46,13 +46,13 @@ export function newGameDialog(last: Setup | null, start: (s: Setup) => void): vo
       if (!inside(val('chits'), LIMITS.chits)) return bad('chits', `The number of chits must be ${range(LIMITS.chits)}.`);
       if (!inside(val('cols'), LIMITS.size)) return bad('cols', `Columns must be ${range(LIMITS.size)}.`);
       if (!inside(val('rows'), LIMITS.size)) return bad('rows', `Rows must be ${range(LIMITS.size)}.`);
-      if (!inside(val('cash'), LIMITS.cash)) return bad('cash', `Starting cash must be at least ${money(LIMITS.cash.min)}.`);
+      if (!inside(val('cash'), LIMITS.cash)) return bad('cash', `Starting cash must be ${money(LIMITS.cash.min)} to ${money(LIMITS.cash.max)}.`);
       if (!inside(val('shares'), LIMITS.shares)) return bad('shares', `The share limit must be ${range(LIMITS.shares)}.`);
       const lim = checks.purchase!.checked;
       if (lim && !inside(val('buy'), { min: LIMITS.purchase.min, max: val('shares') })) return bad('buy', `The purchase limit must be at least ${num(LIMITS.purchase.min)} and not larger than the share limit.`);
       const seated = st.players.filter((p) => p.kind !== 'none');
-      if (seated.length < 2) {
-        toast('At least two barons are needed.', 'warn');
+      if (!seated.length) {
+        toast('At least one baron has to play.', 'warn');
         return null;
       }
       if (seated.some((p) => !p.name.trim())) {
@@ -69,7 +69,7 @@ export function newGameDialog(last: Setup | null, start: (s: Setup) => void): vo
       return {
         players: st.players,
         hide: checks.hide!.checked,
-        config: withPurchaseCap({ ...c, handSize: val('chits'), boardCols: val('cols'), boardRows: val('rows'), startingCash: val('cash'), totalSharesPerCompany: val('shares'), allowBlanks: blanks, payDividends: checks.div!.checked, randomDividends: checks.rdiv!.checked, randomSharePrices: checks.rcost!.checked, hardShareLimits: checks.hard!.checked, showDiscard: false }, lim, val('buy')),
+        config: { ...c, handSize: val('chits'), boardCols: val('cols'), boardRows: val('rows'), startingCash: val('cash'), totalSharesPerCompany: val('shares'), allowBlanks: blanks, payDividends: checks.div!.checked, randomDividends: checks.rdiv!.checked, randomSharePrices: checks.rcost!.checked, hardShareLimits: checks.hard!.checked, hideChitsOnPlay: checks.hide!.checked, purchaseLimit: lim, maxSharesPerPurchase: lim ? val('buy') : base.maxSharesPerPurchase },
       };
     };
 
@@ -86,14 +86,14 @@ export function newGameDialog(last: Setup | null, start: (s: Setup) => void): vo
             number('cols', 'Columns', c.boardCols, LIMITS.size.min, LIMITS.size.max, `${range(LIMITS.size)}`),
             number('rows', 'Rows', c.boardRows, LIMITS.size.min, LIMITS.size.max, `${range(LIMITS.size)}`),
             number('cash', 'Starting cash', c.startingCash, LIMITS.cash.min, LIMITS.cash.max, 'More cash means less luck early on'),
-            number('shares', 'Share limit', c.totalSharesPerCompany, LIMITS.shares.min, LIMITS.shares.max, 'Shares that exist of each company'),
-            check('purchase', 'Purchase limit', cap !== null, 'Limits how much one baron can buy per turn', () => (nums.buy!.disabled = !checks.purchase!.checked)),
-            number('buy', 'Shares per turn', cap ?? Math.min(base.maxSharesPerPurchase, base.totalSharesPerCompany), LIMITS.purchase.min, LIMITS.shares.max, 'Used with the purchase limit')),
+            number('shares', 'Share limit', c.totalSharesPerCompany, LIMITS.shares.min, LIMITS.shares.max, 'Shares of each company that can be bought'),
+            check('purchase', 'Purchase limit', cap !== null, 'Limits how much one baron can buy in a turn', () => (nums.buy!.disabled = !checks.purchase!.checked)),
+            number('buy', 'Shares per company and turn', cap ?? base.maxSharesPerPurchase, LIMITS.purchase.min, LIMITS.shares.max, 'Used with the purchase limit')),
           h('div', null,
-            check('div', 'Pay dividends', Boolean(c.payDividends), 'Shares earn a little cash every turn'),
+            check('div', 'Pay dividends', Boolean(c.payDividends), 'Shares earn a little cash at the start of your turn'),
             check('rdiv', 'Random dividends', Boolean(c.randomDividends), 'Dividends differ from game to game'),
             check('rcost', 'Random share costs', Boolean(c.randomSharePrices), 'Prices differ from game to game'),
-            check('hard', 'Hard share limits', c.hardShareLimits !== false, 'No trading into a company whose shares are gone'),
+            check('hard', 'Hard share limits', Boolean(c.hardShareLimits), 'Merger trades stop at the share limit too'),
             check('blanks', 'Blank chits', Boolean(c.allowBlanks), 'Jokers for any free square. Humans only.'),
             check('hide', 'Hide chits after placing', st.hide, 'For several people at one screen')))),
       h('footer', { class: 'row end' }, button('Cancel', () => m.close()), button('Start the game', () => { const s = read(); if (s) { m.close(); start(s); } }, { primary: true, id: 'ng-start' })),
@@ -108,8 +108,8 @@ export function optionsShown(c: GameConfig, hide: boolean): void {
   const yes = (b: unknown): string => (b ? 'Yes' : 'No');
   const cap = purchaseCap(c);
   const rows: [string, string][] = [
-    ['Number of chits', num(c.handSize)], ['Columns', num(c.boardCols)], ['Rows', num(c.boardRows)], ['Starting cash', money(c.startingCash)], ['Share limit', num(c.totalSharesPerCompany)], ['Purchase limit', cap === null ? 'None' : num(cap)],
-    ['Random dividends', yes(c.randomDividends)], ['Pay dividends', yes(c.payDividends)], ['Random share costs', yes(c.randomSharePrices)], ['Hide chits on play', yes(hide)], ['Blanks', yes(c.allowBlanks)], ['Hard share limits', yes(c.hardShareLimits !== false)],
+    ['Number of chits', num(c.handSize)], ['Columns', num(c.boardCols)], ['Rows', num(c.boardRows)], ['Starting cash', money(c.startingCash)], ['Share limit', num(c.totalSharesPerCompany)], ['Purchase limit', cap === null ? 'None' : `${num(cap)} per company and turn`],
+    ['Random dividends', yes(c.randomDividends)], ['Pay dividends', yes(c.payDividends)], ['Random share costs', yes(c.randomSharePrices)], ['Hide chits on play', yes(hide)], ['Blanks', yes(c.allowBlanks)], ['Hard share limits', yes(c.hardShareLimits)],
   ];
   modal({ title: 'Options of this game' }, h('dl', { class: 'chosen' }, rows.map(([a, b]) => h('div', null, h('dt', null, a), h('dd', null, b)))));
 }

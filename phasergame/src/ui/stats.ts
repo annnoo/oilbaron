@@ -1,5 +1,5 @@
 import { livery, seatColor } from '../art/palette';
-import { activeCompanies, companyName, defs, dividend, dividendAt, money, num, price, priceAt, ranking, short, worth, type CompanyId, type GameState } from '../game/rules';
+import { activeCompanies, companyName, defs, dividend, dividendAt, money, num, price, priceAt, ranking, rate, short, worth, type CompanyId, type GameState } from '../game/rules';
 import type { Session } from '../game/session';
 import { ownershipBar } from './dialogs';
 import { button, emblem, h, modal, playerHat, seatOf, segmented } from './dom';
@@ -36,7 +36,7 @@ function holdings(s: GameState, id: CompanyId, pick: (id: CompanyId) => void): H
   const free = s.companies[id]?.availableShares ?? 0;
   return h('section', { class: 'w-hold' }, h('h3', null, 'Share holdings'),
     h('div', { class: 'picks' }, defs(s).map((d) => h('button', { type: 'button', class: d.id === id ? 'on' : '', title: d.name, 'aria-label': d.name, onclick: () => pick(d.id) }, emblem(d.id, s.companies[d.id]?.isActive ? '' : 'dim', d.letter)))),
-    h('div', { class: 'pick-n' }, h('b', null, companyName(s, id)), s.companies[id]?.isActive ? ` · ${money(p)} per share` : ' · not on the field', button('Company statistics', () => companyInfo(s, id), { small: true })),
+    h('div', { class: 'pick-n' }, h('b', null, companyName(s, id)), s.companies[id]?.isActive ? ` · ${rate(p)} per share` : ' · not on the field', button('Company statistics', () => companyInfo(s, id), { small: true })),
     h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Baron', 'Shares', 'Value', 'Cash', 'Wealth'].map((t) => h('th', null, t)))),
       h('tbody', null, s.players.map((x) => h('tr', null, h('td', null, playerHat(s, x), x.name), h('td', null, num(x.shares[id] ?? 0)), h('td', null, money((x.shares[id] ?? 0) * p)), h('td', null, money(x.cash)), h('td', null, h('b', null, money(worth(s, x)))))))),
     h('p', { class: 'foot' }, `Total shares: ${num(held + free)} · Remaining: ${num(free)}`));
@@ -81,11 +81,11 @@ export function companyInfo(s: GameState, start?: CompanyId): void {
       h('div', { class: 'picks' }, defs(s).map((d) => h('button', { type: 'button', class: d.id === id ? 'on' : '', title: d.name, 'aria-label': d.name, onclick: () => { id = d.id; draw(); } }, emblem(d.id, s.companies[d.id]?.isActive ? '' : 'dim', d.letter)))),
       h('div', { class: 'ci-h', style: `--c:${livery(id).main}` }, emblem(id, 'xxl'), h('div', null, h('h3', null, companyName(s, id)), h('p', null, c.isActive ? `${num(c.size)} wells on the field` : 'Not on the field. Figures show the start with two wells.'))),
       h('table', { class: 'tbl info' }, h('tbody', null,
-        row('Price', `${money(p)} / share`, 'What one share costs now'),
-        row('Dividend', `${money(dv)} / share`, s.config.payDividends ? 'Paid to its owner after every turn' : 'Dividends are switched off in this game'),
+        row('Price', `${rate(p)} / share`, 'What one share costs now'),
+        row('Dividend', `${rate(dv)} / share`, s.config.payDividends ? 'Paid at the start of its owner’s turn' : 'Dividends are switched off in this game'),
         row('Return', pct(p ? (100 * dv) / p : 0), 'Dividend compared with the price'),
-        row('Start value', money(priceAt(s, id, 2)), 'Price of a share with two wells'),
-        row('Increment', `${money(inc)} / chit`, 'How much one more well adds to the price'),
+        row('Start value', rate(priceAt(s, id, 2)), 'Price of a share with two wells'),
+        row('Increment', `${rate(inc)} / chit`, inc ? 'How much one more well adds to the price' : 'The price has reached its highest level'),
         row('Growth rate', pct(p ? (100 * inc) / p : 0), 'Increment compared with the price'))),
       ownershipBar(s, id, (x) => x.shares[id] ?? 0, c.availableShares),
     );

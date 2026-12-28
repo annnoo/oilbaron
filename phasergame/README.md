@@ -9,6 +9,8 @@ npm test
 npm run build      # result in dist/, try it with: npm run preview
 ```
 
+The rules are those of the original 1.2; `../docs/parity.md` compares them one by one.
+
 - `src/game`: session flow, move forecasts, first-game lessons, settings. `rules.ts` is the only place that talks to the engine.
 - `src/scenes`, `src/art`: the Phaser field and title panorama. All drawings are SVG or canvas code in this repo.
 - `src/ui`: panels and dialogs (HTML over the canvas).

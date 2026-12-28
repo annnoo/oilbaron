@@ -2,15 +2,15 @@ import type { BoardScene, HandMark } from '../scenes/BoardScene';
 import { soundEffects as sfx } from '../assets/audio';
 import { livery, seatColor } from '../art/palette';
 import {
-  activeCompanies, activePlayer, blankTargets, canDiscard, canPlay, companyName, decider, def, defs, discardAction, dividend, formatCoord,
-  joinNames, mergerSpots, money, num, placeAction, previewMove, price, priceAt, ranking, sameTile, short, shareholders, worth,
+  activeCompanies, activePlayer, blankTargets, canDiscard, canPlay, companyName, decider, def, defs, discardAction, dividend, emptyHanded, formatCoord,
+  joinNames, maxBuy, mergerSpots, money, num, placeAction, previewMove, price, priceAt, ranking, rankOf, rate, sameTile, short, shareholders, worth,
   type CompanyId, type GameAction, type GameState, type MoveKind, type MovePreview, type PlayerState, type TileCoord,
 } from '../game/rules';
 import { Session, speak, type LogEntry, type Step } from '../game/session';
 import { PACE, setSetting, settings, type Speed } from '../game/settings';
 import { LESSONS, lesson, type Lesson } from '../game/tutorial';
 import { button, confirmBox, emblem, glyphIcon, h, hat, kindIcon, modalOpen, playerHat, seatOf, segmented, toast } from './dom';
-import { disposeDialog, foundingDialog, handover, mergerReport, survivorDialog, tradeDialog } from './dialogs';
+import { disposeDialog, foundingDialog, handover, mergerReport, tradeDialog } from './dialogs';
 import { companyInfo, warRoom } from './stats';
 
 const KIND_WORD: Record<MoveKind, string> = { lone: 'Lone well', grow: 'Grow', found: 'New firm', merge: 'Merger', blocked: 'Blocked' };
@@ -24,6 +24,12 @@ export interface GameScreenHooks {
 export interface GameOptions {
   tutorial?: boolean;
   hideAfterPlacement: boolean;
+}
+
+/** Which company would go under if these merged, cheapest first. */
+function takeover(s: GameState, [low, next]: CompanyId[]): string {
+  if (price(s, low!) === price(s, next!)) return 'Their shares cost the same, so either could go under.';
+  return `${companyName(s, low!)} has the lower share price and would go under. Its largest owners collect a bonus.`;
 }
 
 /** The playing screen: panels around the board, and the conversation with the session. */
@@ -152,7 +158,7 @@ export class GameScreen {
     if (st.mergers.length && pace > 0) {
       sfx.mergerAlert();
       const m = st.mergers[0]!;
-      this.banner(`${companyName(st.next, m.survivor)}`, `takes over ${companyName(st.next, m.defunct)}`, m.survivor);
+      this.banner(`${companyName(st.next, m.survivingCompanyId)}`, `takes over ${companyName(st.next, m.defunctCompanyId)}`, m.survivingCompanyId);
     }
     if (st.founded && pace > 0) {
       sfx.foundCompany();
@@ -166,7 +172,7 @@ export class GameScreen {
     if (pace > 0) {
       for (const p of st.prices) this.floatPrice(st.next, p.company, p.to - p.from);
       if (st.prices.some((p) => p.to > p.from)) sfx.priceUp();
-      if (st.dividend > 0 && human) sfx.coins();
+      if (st.dividend && !st.next.players[seatOf(st.next, st.dividend.playerId)]!.isAi) sfx.coins();
       if (st.action?.type === 'BUY_SHARES' || st.action?.type === 'SELL_SHARES' || st.action?.type === 'SELL_ALL_SHARES') sfx.cashChime();
       if (st.discarded) sfx.paper();
     }
@@ -197,7 +203,8 @@ export class GameScreen {
         this.saying = null;
         if (this.session.log.length) {
           sfx.yourTurn();
-          this.banner(this.session.humans > 1 ? `${who.name}, your turn` : 'Your turn', 'Place a chit', null, seatOf(s, who.id), true);
+          const pay = s.lastDividendPayout?.playerId === who.id ? s.lastDividendPayout.totalDividend : 0;
+          this.banner(this.session.humans > 1 ? `${who.name}, your turn` : 'Your turn', pay >= 0.005 ? `Dividends: ${money(pay)}` : 'Place a chit', null, seatOf(s, who.id), true);
         }
       }
       if (who.id === this.me.id) this.saying = null;
@@ -224,8 +231,6 @@ export class GameScreen {
     this.promptUp = null;
     if (s.phase === 'choose_founding_company')
       this.promptUp = foundingDialog(s, this.lessonNow(), (companyId) => act({ type: 'CHOOSE_FOUNDED_COMPANY', companyId }));
-    else if (s.phase === 'choose_merger_survivor')
-      this.promptUp = survivorDialog(s, (survivorCompanyId) => act({ type: 'CHOOSE_MERGER_SURVIVOR', survivorCompanyId }));
     else if (s.phase === 'dispose_merger_shares')
       this.promptUp = disposeDialog(s, this.lessonNow(), (choices) => act({ type: 'DISPOSE_MERGER_SHARES', choices }));
   }
@@ -314,30 +319,21 @@ export class GameScreen {
     if (this.s.phase !== 'place_tile') toast('You have already placed or discarded a chit this turn.', 'warn');
     else if (!t) toast('Pick the chit you want to discard first.', 'warn');
     else if (this.lessonNow()?.chit) toast('Discarding comes later. Place the glowing chit for this lesson.', 'warn');
-    else if (!canDiscard(this.s, t)) {
-      sfx.refuse();
-      toast(this.discardWhy(t), 'warn');
-    } else {
+    else if (canDiscard(this.s, t)) {
       this.sel = null;
       this.board.select(null, true);
       void this.session.act(discardAction(t));
     }
   }
-  private discardWhy(t: TileCoord): string {
-    return this.previewOf(t, t).kind === 'blocked'
-      ? 'This chit is blocked only for now, so it stays in your hand.'
-      : 'This chit can be played, so it cannot be discarded.';
-  }
-
   endTurn(): void {
     if (!this.myTurn) return;
-    if (this.s.phase !== 'buy_shares') {
+    if (this.s.phase !== 'buy_shares' && !emptyHanded(this.s)) {
       sfx.refuse();
       toast('Place or discard a chit before you end your turn.', 'warn');
       return;
     }
     const l = this.lessonNow();
-    if (l && (l.id === 'buy' || l.id === 'buyrival') && !this.boughtNow() && activePlayer(this.s).cash > 0) {
+    if (l && (l.id === 'buy' || l.id === 'buyrival') && !this.boughtNow() && l.company && maxBuy(this.s, l.company) > 0) {
       this.trade(l.company);
       return;
     }
@@ -402,7 +398,7 @@ export class GameScreen {
         else this.pick(t);
         return;
       }
-      if (cell.type === 'empty') toast(`You do not hold the chit for ${formatCoord(at)}. Your playable squares carry a paper tag.`);
+      if (cell.type === 'empty') toast(`You do not hold the chit for ${formatCoord(at)}. The squares of your chits carry a paper tag.`);
     }
     if (cell.type === 'company') {
       if (this.myTurn && this.s.phase === 'buy_shares') this.trade(cell.companyId);
@@ -427,11 +423,12 @@ export class GameScreen {
     if (c.type === 'company') {
       const id = c.companyId;
       const top = shareholders(s, id);
-      body = [h('b', null, companyName(s, id)), h('div', null, `${s.companies[id]!.size} wells · ${money(price(s, id))} per share`), h('div', null, top.length ? `Largest owner: ${top[0]!.name} (${num(top[0]!.shares[id]!)})` : 'Nobody owns shares')];
+      body = [h('b', null, companyName(s, id)), h('div', null, `${s.companies[id]!.size} wells · ${rate(price(s, id))} per share`), h('div', null, top.length ? `Largest owner: ${top[0]!.name} (${num(top[0]!.shares[id]!)})` : 'Nobody owns shares')];
     } else if (c.type === 'unincorporated') body = [h('b', null, `Lone well ${formatCoord(at)}`), h('div', null, 'Belongs to nobody until a neighbour is drilled.')];
+    else if (c.type === 'discarded') body = [h('b', null, `${formatCoord(at)}: given up`), h('div', null, 'Its chit was discarded. Nobody can drill here any more', s.config.allowBlanks ? ', except with a blank.' : '.')];
     else {
       const spot = mergerSpots(s).find((m) => m.at.row === at.row && m.at.col === at.col);
-      if (spot) body = [h('b', null, `${formatCoord(at)}: merger square`), h('div', null, `${joinNames(spot.companies.map((i) => companyName(s, i)))} ${spot.blocked ? 'touch here, but both are too big to merge.' : 'would merge if somebody drills here.'}`)];
+      if (spot) body = [h('b', null, `${formatCoord(at)}: merger square`), h('div', null, `${joinNames(spot.companies.map((i) => companyName(s, i)))} would merge if somebody drills here. ${takeover(s, spot.companies)}`)];
     }
     if (!body) {
       tip.className = '';
@@ -503,7 +500,8 @@ export class GameScreen {
       case 'c': companyInfo(s); return true;
       default:
         if (/^[0-9]$/.test(k)) {
-          const t = hand[(Number(k) + 9) % 10];
+          const slot = (Number(k) + 9) % 10;
+          const t = hand.find((x, i) => (x.slot ?? i) === slot);
           if (t) this.pick(t);
           return true;
         }
@@ -561,9 +559,9 @@ export class GameScreen {
   private renderTop(s: GameState): void {
     const p = decider(s);
     const seat = seatOf(s, p.id);
-    const phase = s.phase === 'place_tile' ? 0 : s.phase === 'buy_shares' ? 1 : 0;
+    const phase = s.phase === 'buy_shares' ? 1 : 0;
     const mine = !p.isAi;
-    const last = !this.session.busy && mine && s.phase === 'buy_shares' && !activeCompanies(s).length;
+    const last = !this.session.busy && mine && (emptyHanded(s) || (s.phase === 'buy_shares' && !activeCompanies(s).length));
     const steps = ['Place a chit', 'Trade shares', 'End turn'];
     const now = last ? 2 : phase;
     this.top.replaceChildren(
@@ -586,12 +584,11 @@ export class GameScreen {
   }
 
   private renderLeft(s: GameState): void {
-    const order = ranking(s).map((p) => p.id);
     const best = Math.max(1, ...s.players.map((p) => worth(s, p)));
     const now = decider(s).id;
     const cards = s.players.map((p, i) => {
       const w = worth(s, p);
-      const rank = order.indexOf(p.id) + 1;
+      const rank = rankOf(s, p.id);
       return h('li', { class: `baron ${p.id === now ? 'now' : ''}`, style: `--c:${seatColor(i)}` },
         h('div', { class: 'face' }, hat(i), h('div', { class: `rank r${rank}`, title: `Rank ${rank} by total worth` }, rank)),
         h('div', { class: 'baron-m' },
@@ -630,14 +627,14 @@ export class GameScreen {
   private renderRight(s: GameState): void {
     const viewer = this.session.humans === 1 ? s.players.find((p) => !p.isAi)! : s.players.find((p) => p.id === this.viewer) ?? this.me;
     const can = this.myTurn && s.phase === 'buy_shares';
-    const spots = mergerSpots(s).filter((m) => !m.blocked);
+    const spots = mergerSpots(s);
     const l = this.session.busy ? null : this.lessonNow();
     const rows = defs(s).map((d) => {
       const c = s.companies[d.id]!;
       const own = viewer.shares[d.id] ?? 0;
       if (!c.isActive)
         return h('li', { class: 'co idle' }, emblem(d.id, '', d.letter),
-          h('div', { class: 'co-m' }, h('b', null, d.name), h('small', null, `Not founded · starts at ${money(priceAt(s, d.id, 2))}`, own > 0 && h('em', null, ` · you hold ${num(own)}`))));
+          h('div', { class: 'co-m' }, h('b', null, d.name), h('small', null, `Not founded · starts at ${rate(priceAt(s, d.id, 2))}`, own > 0 && h('em', null, ` · you hold ${num(own)}`))));
       const top = shareholders(s, d.id);
       const near = new Set(spots.filter((m) => m.companies.includes(d.id)).flatMap((m) => m.companies.filter((x) => x !== d.id)));
       const tie = top.length > 1 && top[0]!.shares[d.id] === top[1]!.shares[d.id];
@@ -646,11 +643,11 @@ export class GameScreen {
           emblem(d.id, '', d.letter),
           h('div', { class: 'co-m' },
             h('b', null, d.name),
-            h('small', null, `${c.size} wells · pays ${money(dividend(s, d.id))}`, near.size > 0 && h('span', { class: 'near', title: `One chit away from merging with ${joinNames([...near].map((x) => companyName(s, x)))}` }, kindIcon('merge'), [...near].slice(0, 2).map((x) => emblem(x)))),
+            h('small', null, `${c.size} wells · pays ${rate(dividend(s, d.id))}`, near.size > 0 && h('span', { class: 'near', title: `One chit away from merging with ${joinNames([...near].map((x) => companyName(s, x)))}` }, kindIcon('merge'), [...near].slice(0, 2).map((x) => emblem(x)))),
             h('div', { class: 'own' },
               top.length ? top.slice(0, 2).map((p, i) => h('span', { class: i === 0 || tie ? 'lead' : '', title: `${p.name}: ${num(p.shares[d.id]!)} shares${i === 0 ? (tie ? ', tied for the lead' : ', largest owner') : ''}` }, playerHat(s, p), short(p.shares[d.id]!))) : h('span', { class: 'none' }, 'no owners'),
               h('span', { class: 'left-n' }, c.availableShares > 0 ? `${short(c.availableShares)} ${c.availableShares < 1000 ? 'for sale' : 'free'}` : 'sold out'))),
-          h('div', { class: 'co-p' }, h('strong', { data: { n: String(price(s, d.id)), k: `p-${d.id}` } }, money(price(s, d.id))), h('small', { class: own ? 'mine' : '' }, own ? `you: ${short(own)}` : 'you: 0'))));
+          h('div', { class: 'co-p' }, h('strong', { data: { n: String(price(s, d.id)), k: `p-${d.id}` } }, rate(price(s, d.id))), h('small', { class: own ? 'mine' : '' }, own ? `you: ${short(own)}` : 'you: 0'))));
     });
     this.right.replaceChildren(
       h('div', { class: 'mk-h' }, h('h3', null, 'Share market'), can ? button('Sell all', () => this.sellAll(), { small: true, id: 'b-sellall', title: 'Sell every share you own' }) : h('span', null, 'Opens after your chit')),
@@ -666,7 +663,11 @@ export class GameScreen {
     const l = this.session.busy ? null : this.lessonNow();
     const show = owner && !this.hidden;
     const marks: HandMark[] = [];
-    const chits = (owner?.hand ?? this.me.hand).map((t, i) => {
+    const hand = owner?.hand ?? this.me.hand;
+    // Every chit keeps its place in the rack; a used one leaves a gap until the owner's next turn.
+    const rack = Array.from({ length: Math.max(s.config.handSize, hand.length) }, (_, i) => hand.find((t, k) => (t.slot ?? k) === i) ?? null);
+    const chits = rack.map((t, i) => {
+      if (!t) return h('div', { class: 'chit gone', title: s.tilePool.length ? 'A new chit comes at the start of the next turn' : 'All chits have been drawn' });
       if (!show) return h('div', { class: 'chit back' });
       const kind = this.kindOf(t);
       if (kind && !t.isBlank) marks.push({ at: t, kind });
@@ -674,7 +675,7 @@ export class GameScreen {
       const glow = l?.chit && sameTile(l.chit, t);
       const el = h('button', {
         type: 'button', id: `chit-${i}`, class: `chit ${kind ?? 'wait'} ${on ? 'on' : ''} ${glow ? 'glow' : ''}`, 'aria-pressed': String(Boolean(on)),
-        title: kind ? KIND_WORD[kind] : 'Chits are played at the start of your turn',
+        title: kind ? KIND_WORD[kind] : 'Chits are placed at the start of your turn',
         onclick: (e: MouseEvent) => { if (e.detail < 2) this.pick(t); },
         ondblclick: () => { this.pick(t); this.place(); },
         onpointerenter: () => { this.hoverChit = t; this.showSelection(); },
@@ -702,12 +703,13 @@ export class GameScreen {
         button('Buy or sell shares', () => this.trade(l?.company), { key: 'B', primary: l?.focus === 'market' && !this.boughtNow(), disabled: !activeCompanies(s).length, id: 'b-trade2', cls: l?.focus === 'market' && !this.boughtNow() ? 'glow' : '' }),
         button('End turn', () => this.endTurn(), { key: 'E', primary: !(l?.focus === 'market' && !this.boughtNow()), id: 'b-end', cls: l?.focus === 'end' || (l?.focus === 'market' && this.boughtNow()) ? 'glow' : '' }),
       ];
+    if (emptyHanded(s)) return [button('End turn', () => this.endTurn(), { key: 'E', primary: true, id: 'b-end' })];
     const t = this.sel?.tile;
     const p = t && this.sel?.at ? this.previewOf(t, this.sel.at) : null;
     const right = t && l?.chit && sameTile(t, l.chit);
     return [
       button('Drill here', () => this.place(), { key: 'Enter', primary: true, disabled: !p || p.kind === 'blocked', id: 'b-place', cls: right ? 'glow' : '' }),
-      button('Discard chit', () => this.discard(), { key: 'D', disabled: !t || !canDiscard(s, t) || Boolean(l?.chit), title: t && !canDiscard(s, t) ? this.discardWhy(t) : 'Give this chit away instead of placing one', id: 'b-discard' }),
+      button('Discard chit', () => this.discard(), { key: 'D', disabled: !t || Boolean(l?.chit), primary: p?.kind === 'blocked', title: 'Give this chit away instead of placing one. Its square stays empty for good.', id: 'b-discard' }),
     ];
   }
 
@@ -729,11 +731,13 @@ export class GameScreen {
     const t = this.sel;
     if (!t) {
       if (this.hidden) return this.tell('Your chits are hidden', 'Press I or the Show button to look at them.');
+      if (emptyHanded(s)) return this.tell('You have no chits', 'Nothing to place this turn. End your turn; you draw again if chits are left.');
       const kinds = this.me.hand.map((x) => this.kindOf(x));
+      if (kinds.every((k) => k === 'blocked')) return this.tell('All your chits are dark', `Each would found a new company, but all ${defs(s).length} are on the field. Pick the one you need least and discard it. The others may work again later.`);
       const best = kinds.includes('merge') ? 'One of your chits can force a merger.' : kinds.includes('found') ? 'One of your chits can found a company, which earns free shares.' : kinds.includes('grow') ? 'One of your chits can make a company grow.' : '';
       return this.tell('Pick a chit', `Each chit fits one square, marked with a paper tag on the map. ${settings.hints ? best : ''}`);
     }
-    if (!t.at) return this.tell('Blank chit', 'A blank may go on any free square. Click a square or move with the arrow keys.');
+    if (!t.at) return this.tell('Blank chit', 'A blank may go on any free square. Click a square or move with the arrow keys. You may also discard it.');
     return this.explain(this.previewOf(t.tile, t.at));
   }
   private tell(title: string, text: string): HTMLElement[] {
@@ -742,17 +746,14 @@ export class GameScreen {
   private tradeHint(): string {
     const s = this.s;
     const me = this.me;
-    const spot = mergerSpots(s).find((m) => !m.blocked);
-    if (spot) {
-      const small = [...spot.companies].sort((a, b) => s.companies[a]!.size - s.companies[b]!.size)[0]!;
-      return `${joinNames(spot.companies.map((i) => companyName(s, i)))} are one chit from merging. The largest owners of ${companyName(s, small)} would collect a bonus.`;
-    }
+    const spot = mergerSpots(s)[0];
+    if (spot) return `${joinNames(spot.companies.map((i) => companyName(s, i)))} are one chit from merging. ${takeover(s, spot.companies)}`;
     const lost = activeCompanies(s).find((d) => {
       const top = shareholders(s, d.id);
       return top[0] && top[0].id !== me.id && (me.shares[d.id] ?? 0) > 0;
     });
     if (lost) return `${shareholders(s, lost.id)[0]!.name} owns more of ${lost.name} than you. The largest owner earns the most in a takeover.`;
-    return 'Buy into companies that will grow, or into small ones that will be taken over.';
+    return 'Buy into companies that will grow, or into cheap ones that will be taken over.';
   }
 
   private explain(p: MovePreview): HTMLElement[] {
@@ -769,14 +770,12 @@ export class GameScreen {
     if (p.kind === 'grow') {
       const n = this.me.shares[p.company!] ?? 0;
       return [h('div', { class: 'tell' }, head(`${companyName(s, p.company!)} grows`),
-        h('div', { class: 'fc-row' }, emblem(p.company!), h('span', null, h('small', null, 'Wells'), h('b', null, `${p.sizeBefore} → ${p.sizeAfter}`)), h('span', null, h('small', null, 'Share price'), h('b', null, p.priceBefore === p.priceAfter ? `${money(p.priceBefore!)} (no change)` : `${money(p.priceBefore!)} → ${money(p.priceAfter!)}`)), h('span', null, h('small', null, n ? `Your ${num(n)} shares` : 'You own none'), h('b', { class: p.gain ? 'good' : '' }, p.gain ? `+${money(p.gain)}` : '$0'))))];
+        h('div', { class: 'fc-row' }, emblem(p.company!), h('span', null, h('small', null, 'Wells'), h('b', null, `${p.sizeBefore} → ${p.sizeAfter}`)), h('span', null, h('small', null, 'Share price'), h('b', null, p.priceBefore === p.priceAfter ? `${rate(p.priceBefore!)} (no change)` : `${rate(p.priceBefore!)} → ${rate(p.priceAfter!)}`)), h('span', null, h('small', null, n ? `Your ${num(n)} shares` : 'You own none'), h('b', { class: p.gain ? 'good' : '' }, p.gain ? `+${money(p.gain)}` : '$0'))))];
     }
     const nm = (i: CompanyId): string => companyName(s, i);
     const bon = (p.losses ?? []).flatMap((m) => m.bonuses.map((b) => ({ ...b, defunct: m.defunct })));
-    return [h('div', { class: 'tell' }, head(p.tied ? `${joinNames(p.joined!.map(nm))} merge` : `${nm(p.survivor!)} takes over ${joinNames((p.losses ?? []).map((m) => nm(m.defunct)))}`),
-      p.tied
-        ? h('p', null, 'Equal strength: you decide which company survives. The other one pays its bonuses and disappears.')
-        : h('div', { class: 'fc-row' }, emblem(p.survivor!), h('span', null, h('small', null, 'Wells'), h('b', null, `${p.sizeBefore} → ${p.sizeAfter}`)), h('span', null, h('small', null, 'Share price'), h('b', null, `${money(p.priceBefore!)} → ${money(p.priceAfter!)}`)),
+    return [h('div', { class: 'tell' }, head(`${nm(p.survivor!)} takes over ${joinNames((p.losses ?? []).map((m) => nm(m.defunct)))}`),
+      h('div', { class: 'fc-row' }, emblem(p.survivor!), h('span', null, h('small', null, 'Wells'), h('b', null, `${p.sizeBefore} → ${p.sizeAfter}`)), h('span', null, h('small', null, 'Share price'), h('b', null, `${rate(p.priceBefore!)} → ${rate(p.priceAfter!)}`)),
             h('span', { class: 'wide' }, h('small', null, 'Bonuses'), h('div', { class: 'bon' }, bon.length ? bon.slice(0, 4).map((b) => h('span', { title: `${s.players[seatOf(s, b.playerId)]!.name}, from ${nm(b.defunct)}` }, hat(seatOf(s, b.playerId)), h('b', null, money(b.amount)))) : 'none, nobody owns shares'))))];
   }
 

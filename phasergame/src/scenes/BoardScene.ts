@@ -387,7 +387,7 @@ export class BoardScene extends Phaser.Scene {
     };
     if (settings.showDiscarded) for (const t of discardedSquares(this.state)) if (!mine.has(key(t))) this.crosses.push(put(t, 'discarded', 0.7, D.marks));
     if (settings.mergerWatch)
-      for (const m of mergerSpots(this.state)) if (!m.blocked && !mine.has(key(m.at))) this.spots.push(put(m.at, 'spot', 0.5, D.marks).setAlpha(0.8));
+      for (const m of mergerSpots(this.state)) if (!mine.has(key(m.at))) this.spots.push(put(m.at, 'spot', 0.5, D.marks).setAlpha(0.8));
     for (const m of this.handMarks) this.marks.push(put(m.at, `mark-${m.kind}`, this.markSize, D.marks + 1));
   }
 
