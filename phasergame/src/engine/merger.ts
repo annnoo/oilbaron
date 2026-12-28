@@ -1,6 +1,6 @@
-import { getAdjacentCoords, getContiguousCoordinates } from './board';
 import type {
   CellState,
+  CompanyDefinition,
   CompanyId,
   CompanyState,
   PlayerState,
@@ -8,10 +8,9 @@ import type {
   TileCoord,
 } from './types';
 
-export interface SurvivingCompanyResult {
-  survivorId: CompanyId | null;
-  hasTie: boolean;
-  tiedCompanyIds: CompanyId[];
+export interface MergerPair {
+  survivorId: CompanyId;
+  defunctId: CompanyId;
 }
 
 export interface ShareDispositionValidation {
@@ -26,393 +25,189 @@ export interface ShareDispositionResult {
   sharesReceived: number;
 }
 
-/**
- * Determines the surviving company in a merger based on board size.
- *
- * Rules:
- * - The company with the strictly largest tile size survives.
- * - If two or more companies tie for the largest size, `hasTie` is true,
- *   `survivorId` is null, and `tiedCompanyIds` contains the tied contenders.
- * - If no companies are provided, returns survivorId null and hasTie false.
- */
-export function determineSurvivingCompany(
-  companyIds: readonly CompanyId[],
-  companies: Record<CompanyId, CompanyState> | Partial<Record<CompanyId, CompanyState>>
-): SurvivingCompanyResult {
-  const uniqueCompanyIds = [...new Set(companyIds)];
-  if (uniqueCompanyIds.length === 0) {
-    return {
-      survivorId: null,
-      hasTie: false,
-      tiedCompanyIds: [],
-    };
-  }
-
-  let maxSize = -1;
-  for (const id of uniqueCompanyIds) {
-    const size = companies[id]?.size ?? 0;
-    if (size > maxSize) {
-      maxSize = size;
-    }
-  }
-
-  const tied = uniqueCompanyIds.filter((id) => (companies[id]?.size ?? 0) === maxSize);
-
-  if (tied.length > 1) {
-    return {
-      survivorId: null,
-      hasTie: true,
-      tiedCompanyIds: tied,
-    };
-  }
-
-  return {
-    survivorId: tied[0] ?? null,
-    hasTie: false,
-    tiedCompanyIds: [],
-  };
+function cellCompany(
+  board: readonly (readonly CellState[])[],
+  row: number,
+  col: number
+): CompanyId | null {
+  const cell = board[row]?.[col];
+  return cell?.type === 'company' ? cell.companyId : null;
 }
 
 /**
- * Calculates majority and minority shareholder bonuses for a defunct company.
- *
- * Rules:
- * - Majority Bonus Pool = 10 * sharePrice
- * - Minority Bonus Pool = 5 * sharePrice
- *
- * Tie-splitting and distribution:
- * 1. Solo shareholder: receives both majority and minority bonuses (15 * sharePrice).
- * 2. Single 1st place, single 2nd place:
- *    - 1st place gets 10 * sharePrice
- *    - 2nd place gets 5 * sharePrice
- * 3. Multiple 1st place ties:
- *    - Combined pool (15 * sharePrice) split equally among tied 1st place players.
- *    - No 2nd place bonus is awarded.
- * 4. Single 1st place, multiple 2nd place ties:
- *    - 1st place gets 10 * sharePrice
- *    - Minority bonus (5 * sharePrice) split equally among tied 2nd place players.
- * 5. Players with 0 shares receive 0 bonus.
+ * The company a newly placed square joins (1008:1abd): the neighbour with the highest share
+ * price. On equal prices the first one wins, looking left, up, down, right.
+ */
+export function findJoinedCompany(
+  board: readonly (readonly CellState[])[],
+  { row, col }: TileCoord,
+  prices: Readonly<Record<CompanyId, number>>
+): CompanyId | null {
+  let joined: CompanyId | null = null;
+  let best = 0;
+  for (const [dr, dc] of [[0, -1], [-1, 0], [1, 0], [0, 1]] as const) {
+    const id = cellCompany(board, row + dr, col + dc);
+    if (id !== null && (prices[id] ?? 0) > best) {
+      joined = id;
+      best = prices[id]!;
+    }
+  }
+  return joined;
+}
+
+/**
+ * Finds the next two companies to merge around a square (1008:2448). With several other
+ * companies next to it, the last one looking up, down, left, right is merged first. The
+ * lower share price goes under; on equal prices it is the square's own company. Nobody
+ * gets to choose. Returns null when nothing is left to merge.
+ */
+export function findNextMerger(
+  board: readonly (readonly CellState[])[],
+  { row, col }: TileCoord,
+  prices: Readonly<Record<CompanyId, number>>
+): MergerPair | null {
+  const own = cellCompany(board, row, col);
+  if (own === null) return null;
+  let other: CompanyId | null = null;
+  for (const [dr, dc] of [[-1, 0], [1, 0], [0, -1], [0, 1]] as const) {
+    const id = cellCompany(board, row + dr, col + dc);
+    if (id !== null && id !== own) other = id;
+  }
+  if (other === null) return null;
+  return (prices[own] ?? 0) > (prices[other] ?? 0)
+    ? { survivorId: own, defunctId: other }
+    : { survivorId: other, defunctId: own };
+}
+
+/** Bonus for the largest shareholder of a company that goes under (1048:0bd8). */
+export function calculateMajorityBonus(definition: CompanyDefinition, sharePrice: number): number {
+  switch (definition.tier) {
+    case 'high':
+      return sharePrice * 0.4 * 100 + 400;
+    case 'mid':
+      return sharePrice * 0.5 * 85 + 250;
+    default:
+      return sharePrice * 0.225 * 75 + 250;
+  }
+}
+
+/**
+ * Splits the merger bonuses among the shareholders (1008:2448):
+ * - The largest holders share the full bonus equally.
+ * - The second-largest holders share half the bonus equally, also when the first place is tied.
+ * - A sole shareholder gets the first bonus only.
+ * - If the largest holding is a single share, its holders collect both bonuses. That is a
+ *   side effect of how the original searches for the maximum, and is kept.
  */
 export function calculateMergerBonuses(
-  defunctCompanyId: CompanyId,
+  definition: CompanyDefinition,
   sharePrice: number,
   players: readonly PlayerState[]
 ): Record<string, number> {
-  const bonuses: Record<string, number> = {};
-  for (const p of players) {
-    bonuses[p.id] = 0;
-  }
+  const held = players.map((p) => p.shares[definition.id] ?? 0);
+  const first = Math.max(1, ...held);
+  const second = Math.max(1, ...held.filter((n) => n < first));
+  const firstCount = held.filter((n) => n === first).length;
+  const secondCount = held.filter((n) => n === second).length;
+  const bonus = calculateMajorityBonus(definition, sharePrice);
 
-  if (sharePrice <= 0) {
-    return bonuses;
-  }
-
-  // Filter players holding at least 1 share in the defunct company
-  const shareholders = players.filter(
-    (p) => (p.shares[defunctCompanyId] ?? 0) > 0
+  return Object.fromEntries(
+    players.map((p, i) => [
+      p.id,
+      (held[i] === first ? bonus / firstCount : 0) +
+        (held[i] === second ? bonus / 2 / secondCount : 0),
+    ])
   );
-
-  if (shareholders.length === 0) {
-    return bonuses;
-  }
-
-  const majorityPool = 10 * sharePrice;
-  const minorityPool = 5 * sharePrice;
-
-  // Solo shareholder monopoly
-  if (shareholders.length === 1) {
-    bonuses[shareholders[0]!.id] = majorityPool + minorityPool;
-    return bonuses;
-  }
-
-  // Find highest share count
-  let maxShares = 0;
-  for (const p of shareholders) {
-    const count = p.shares[defunctCompanyId]!;
-    if (count > maxShares) {
-      maxShares = count;
-    }
-  }
-
-  const firstPlace = shareholders.filter(
-    (p) => p.shares[defunctCompanyId] === maxShares
-  );
-
-  // Multiple 1st place ties
-  if (firstPlace.length > 1) {
-    const combinedPool = majorityPool + minorityPool;
-    const splitBonus = Math.floor(combinedPool / firstPlace.length);
-    for (const p of firstPlace) {
-      bonuses[p.id] = splitBonus;
-    }
-    return bonuses;
-  }
-
-  // Single 1st place
-  bonuses[firstPlace[0]!.id] = majorityPool;
-
-  // Find 2nd highest share count
-  let secondMaxShares = 0;
-  for (const p of shareholders) {
-    const count = p.shares[defunctCompanyId]!;
-    if (count < maxShares && count > secondMaxShares) {
-      secondMaxShares = count;
-    }
-  }
-
-  if (secondMaxShares > 0) {
-    const secondPlace = shareholders.filter(
-      (p) => p.shares[defunctCompanyId] === secondMaxShares
-    );
-    const splitMinority = Math.floor(minorityPool / secondPlace.length);
-    for (const p of secondPlace) {
-      bonuses[p.id] = splitMinority;
-    }
-  }
-
-  return bonuses;
 }
 
-/**
- * Validates a player's merger share disposition choices.
- */
+/** Checks that a shareholder accounts for each of their shares exactly once. */
 export function validateShareDisposition(
-  player: PlayerState,
-  defunctCompanyId: CompanyId,
-  survivorCompany: CompanyState,
-  choices: Partial<ShareDispositionChoices>,
-  hardShareLimits: boolean = true
+  heldShares: number,
+  choices: ShareDispositionChoices
 ): ShareDispositionValidation {
-  const currentDefunctShares = player.shares[defunctCompanyId] ?? 0;
-  const sell = choices.sell ?? 0;
-  const trade = choices.trade ?? 0;
-  const hold = choices.hold !== undefined
-    ? choices.hold
-    : currentDefunctShares - (sell + trade);
-
-  if (
-    !Number.isInteger(sell) ||
-    !Number.isInteger(trade) ||
-    !Number.isInteger(hold)
-  ) {
+  const { sell, trade, hold } = choices;
+  if (![sell, trade, hold].every((n) => Number.isInteger(n) && n >= 0)) {
+    return { valid: false, reason: 'Share counts must be whole numbers of 0 or more' };
+  }
+  if (sell + trade + hold !== heldShares) {
     return {
       valid: false,
-      reason: 'Disposition counts must be integers',
+      reason: `Sell (${sell}), trade (${trade}) and hold (${hold}) must add up to the ${heldShares} shares held`,
     };
   }
-
-  if (sell < 0 || trade < 0 || hold < 0) {
-    return {
-      valid: false,
-      reason: 'Disposition choices cannot be negative',
-    };
-  }
-
-  if (trade % 2 !== 0) {
-    return {
-      valid: false,
-      reason: 'Trade count must be an even number (2 defunct shares for 1 survivor share)',
-    };
-  }
-
-  const totalAllocated = sell + trade + hold;
-  if (totalAllocated > currentDefunctShares) {
-    return {
-      valid: false,
-      reason: `Total shares allocated (${totalAllocated}) exceed player's held shares (${currentDefunctShares})`,
-    };
-  }
-
-  if (totalAllocated < currentDefunctShares) {
-    return {
-      valid: false,
-      reason: `Total shares allocated (${totalAllocated}) must equal player's held shares (${currentDefunctShares})`,
-    };
-  }
-
-  const survivorSharesNeeded = Math.floor(trade / 2);
-  if (hardShareLimits && survivorSharesNeeded > survivorCompany.availableShares) {
-    return {
-      valid: false,
-      reason: `Insufficient survivor shares available in bank (needed ${survivorSharesNeeded}, available ${survivorCompany.availableShares})`,
-    };
-  }
-
   return { valid: true };
 }
 
 /**
- * Immutably applies share disposition for a player during a merger:
- * - Liquidates `sell` defunct shares at `defunctPrice` into player cash.
- * - Trades `trade` defunct shares (2:1 ratio) for survivor company shares from bank.
- * - Retains `hold` defunct shares in player portfolio (defaults to unallocated shares).
+ * Carries out one shareholder's decision in a merger (1008:2448):
+ * - Sold shares pay the price from before the merger.
+ * - Two traded shares give one share of the survivor; an odd one out is lost.
+ * - With Hard Share Limits, trades stop at the share limit and the rest is sold.
+ *   Without it, trades may push the total above the limit.
+ * - Kept shares stay with the player and still count against the share limit.
  */
 export function applyShareDisposition(
   player: PlayerState,
   defunctCompanyId: CompanyId,
   defunctPrice: number,
   survivorCompany: CompanyState,
-  choices: Partial<ShareDispositionChoices>,
-  hardShareLimits: boolean = true
+  choices: ShareDispositionChoices,
+  hardShareLimits: boolean = false
 ): ShareDispositionResult {
-  const currentDefunctShares = player.shares[defunctCompanyId] ?? 0;
-  const sell = choices.sell ?? 0;
-  const trade = choices.trade ?? 0;
-  const hold = choices.hold !== undefined
-    ? choices.hold
-    : currentDefunctShares - (sell + trade);
+  const held = player.shares[defunctCompanyId] ?? 0;
+  const validation = validateShareDisposition(held, choices);
+  if (!validation.valid) throw new Error(`Invalid share disposition: ${validation.reason}`);
 
-  const normalizedChoices: ShareDispositionChoices = {
-    sell,
-    trade,
-    hold,
-  };
-
-  const validation = validateShareDisposition(
-    player,
-    defunctCompanyId,
-    survivorCompany,
-    normalizedChoices,
-    hardShareLimits
-  );
-
-  if (!validation.valid) {
-    throw new Error(validation.reason);
+  let sold = choices.sell;
+  let sharesReceived = Math.floor(choices.trade / 2);
+  if (hardShareLimits && sharesReceived > survivorCompany.availableShares) {
+    sharesReceived = survivorCompany.availableShares;
+    sold += choices.trade - sharesReceived * 2;
   }
-
-  const survivorSharesGained = Math.floor(normalizedChoices.trade / 2);
-  const cashGained = normalizedChoices.sell * defunctPrice;
-
-  const newShares: Record<CompanyId, number> = {
-    ...player.shares,
-    [defunctCompanyId]: normalizedChoices.hold,
-    [survivorCompany.id]:
-      (player.shares[survivorCompany.id] ?? 0) + survivorSharesGained,
-  };
-
-  const newPlayer: PlayerState = {
-    ...player,
-    cash: player.cash + cashGained,
-    shares: newShares,
-    hand: [...player.hand],
-  };
-
-  const newAvailableShares = hardShareLimits
-    ? survivorCompany.availableShares - survivorSharesGained
-    : Math.max(0, survivorCompany.availableShares - survivorSharesGained);
-
-  const newSurvivorCompany: CompanyState = {
-    ...survivorCompany,
-    availableShares: newAvailableShares,
-  };
+  const cashReceived = sold * defunctPrice;
 
   return {
-    player: newPlayer,
-    survivorCompany: newSurvivorCompany,
-    cashReceived: cashGained,
-    sharesReceived: survivorSharesGained,
+    player: {
+      ...player,
+      cash: player.cash + cashReceived,
+      shares: {
+        ...player.shares,
+        [defunctCompanyId]: choices.hold,
+        [survivorCompany.id]: (player.shares[survivorCompany.id] ?? 0) + sharesReceived,
+      },
+    },
+    survivorCompany: {
+      ...survivorCompany,
+      availableShares: Math.max(0, survivorCompany.availableShares - sharesReceived),
+    },
+    cashReceived,
+    sharesReceived,
   };
 }
 
-/**
- * Immutably consolidates board territory during a merger:
- * - Converts all board cells of `defunctCompanyId` into `survivorCompanyId`.
- * - Sets the bridging coordinate `bridgeCoord` to `survivorCompanyId`.
- * - Absorbs any contiguous unincorporated tiles adjacent to the bridging coordinate.
- */
+/** Hands all squares of the defunct company to the survivor. */
 export function consolidateMergerTerritory(
   board: readonly (readonly CellState[])[],
-  bridgeCoord: TileCoord | null | undefined,
   defunctCompanyId: CompanyId,
   survivorCompanyId: CompanyId
 ): CellState[][] {
-  const rows = board.length;
-  if (rows === 0) return [];
-  const cols = board[0]?.length ?? 0;
-
-  // Transform defunct company cells into survivor company cells
-  const newBoard: CellState[][] = board.map((row) =>
-    row.map((cell) => {
-      if (cell.type === 'company' && cell.companyId === defunctCompanyId) {
-        return { type: 'company', companyId: survivorCompanyId };
-      }
-      return cell;
-    })
+  return board.map((row) =>
+    row.map((cell) =>
+      cell.type === 'company' && cell.companyId === defunctCompanyId
+        ? { type: 'company', companyId: survivorCompanyId }
+        : cell
+    )
   );
-
-  // Place and absorb bridge coordinate if valid
-  if (
-    bridgeCoord &&
-    bridgeCoord.row >= 0 &&
-    bridgeCoord.row < rows &&
-    bridgeCoord.col >= 0 &&
-    bridgeCoord.col < cols
-  ) {
-    newBoard[bridgeCoord.row]![bridgeCoord.col] = {
-      type: 'company',
-      companyId: survivorCompanyId,
-    };
-
-    // Absorb any contiguous unincorporated clusters touching the bridge
-    const neighbors = getAdjacentCoords(bridgeCoord, rows, cols);
-    for (const n of neighbors) {
-      const neighborCell = newBoard[n.row]?.[n.col];
-      if (neighborCell && neighborCell.type === 'unincorporated') {
-        const cluster = getContiguousCoordinates(newBoard, n);
-        for (const coord of cluster) {
-          newBoard[coord.row]![coord.col] = {
-            type: 'company',
-            companyId: survivorCompanyId,
-          };
-        }
-      }
-    }
-  }
-
-  return newBoard;
 }
 
-/**
- * Returns the queue of defunct companies sorted by size ascending (smallest first)
- * for sequential liquidation in multi-company / cascade mergers.
- */
-export function getDefunctCompanyQueue(
-  participatingCompanyIds: readonly CompanyId[],
-  survivingCompanyId: CompanyId,
-  companies: Record<CompanyId, CompanyState> | Partial<Record<CompanyId, CompanyState>>
-): CompanyId[] {
-  const uniqueCompanyIds = [...new Set(participatingCompanyIds)];
-  return uniqueCompanyIds
-    .filter((id) => id !== survivingCompanyId)
-    .sort((a, b) => {
-      const sizeA = companies[a]?.size ?? 0;
-      const sizeB = companies[b]?.size ?? 0;
-      return sizeA - sizeB;
-    });
-}
-
-/**
- * Returns an ordered queue of player IDs who own shares in the defunct company,
- * starting from `activePlayerIndex` and proceeding clockwise around the table.
- */
+/** Players who decide about their defunct shares, starting with the active player. */
 export function getShareholderQueue(
   defunctCompanyId: CompanyId,
   players: readonly PlayerState[],
   activePlayerIndex: number
 ): string[] {
-  const queue: string[] = [];
-  const total = players.length;
-  if (total === 0) return queue;
-
-  const normalizedActiveIndex = ((activePlayerIndex % total) + total) % total;
-
-  for (let i = 0; i < total; i++) {
-    const idx = (normalizedActiveIndex + i) % total;
-    const player = players[idx]!;
-    if ((player.shares[defunctCompanyId] ?? 0) > 0) {
-      queue.push(player.id);
-    }
-  }
-
-  return queue;
+  return players
+    .map((_, i) => players[(activePlayerIndex + i) % players.length]!)
+    .filter((p) => (p.shares[defunctCompanyId] ?? 0) > 0)
+    .map((p) => p.id);
 }

@@ -3,8 +3,9 @@ import { setupGame } from '../setup';
 import { DEFAULT_CONFIG } from '../config';
 
 describe('Engine Setup and Initialization', () => {
-  it('runs vitest correctly', () => {
-    expect(1 + 1).toBe(2);
+  it('starts with two humans by default, like the New Game dialog', () => {
+    const state = setupGame();
+    expect(state.players.map((p) => [p.name, p.isAi])).toEqual([['Player1', false], ['Player2', false]]);
   });
 
   it('propagates player aiDifficulty into PlayerState', () => {
@@ -14,34 +15,12 @@ describe('Engine Setup and Initialization', () => {
       { name: 'CPU Smart', isAi: true, aiDifficulty: 'smart' },
       { name: 'CPU Default', isAi: true },
     ]);
-
-    expect(state.players[0]!.aiDifficulty).toBeUndefined();
-    expect(state.players[1]!.aiDifficulty).toBe('dumb');
-    expect(state.players[2]!.aiDifficulty).toBe('smart');
-    expect(state.players[3]!.aiDifficulty).toBe('smart');
+    expect(state.players.map((p) => p.aiDifficulty)).toEqual([undefined, 'dumb', 'smart', 'smart']);
   });
 
-  it('correctly configures 8th company purple through setupGame', () => {
-    const stateDefault = setupGame({ ...DEFAULT_CONFIG, enableEighthCompany: false });
-    expect(stateDefault.companies.purple).toBeUndefined();
-
-    const stateEighth = setupGame({ ...DEFAULT_CONFIG, enableEighthCompany: true });
-    expect(stateEighth.companies.purple).toBeDefined();
-    expect(stateEighth.companies.purple?.name).toBe('Purple Oil Company, Int.');
-  });
-
-  it('applies economy randomizers in setupGame', () => {
-    const state = setupGame(
-      { ...DEFAULT_CONFIG, enableEighthCompany: true, randomSharePrices: true, randomDividends: true },
-      undefined,
-      1234
-    );
-
-    expect(state.config.randomSharePrices).toBe(true);
-    expect(state.config.randomDividends).toBe(true);
-    // Base prices or dividend rates should reflect randomization
-    const purpleDef = state.config.companies.find((c) => c.id === 'purple');
-    expect(purpleDef).toBeDefined();
+  it('always plays with all eight companies', () => {
+    const state = setupGame();
+    expect(Object.keys(state.companies)).toHaveLength(8);
+    expect(state.companies.purple?.name).toBe('Purple Oil Company, Int.');
   });
 });
-

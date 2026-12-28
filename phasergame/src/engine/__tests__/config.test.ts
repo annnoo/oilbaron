@@ -1,160 +1,107 @@
 import { describe, it, expect } from 'vitest';
-import { DEFAULT_CONFIG, CLASSIC_COMPANIES, createInitialGameState } from '../config';
+import {
+  CLASSIC_COMPANIES,
+  createInitialGameState,
+  DEFAULT_CONFIG,
+  validateGameConfig,
+} from '../config';
+import type { GameConfig, GameState } from '../types';
+
+const allChits = (s: GameState) => [...s.tilePool, ...s.players.flatMap((p) => p.hand)];
 
 describe('Game Configuration & State Factory', () => {
-  it('has default configuration matching spec', () => {
-    expect(DEFAULT_CONFIG.boardRows).toBe(10);
-    expect(DEFAULT_CONFIG.boardCols).toBe(12);
-    expect(DEFAULT_CONFIG.handSize).toBe(6);
-    expect(DEFAULT_CONFIG.startingCash).toBe(6000);
-    expect(DEFAULT_CONFIG.safeThreshold).toBe(11);
-    expect(CLASSIC_COMPANIES.length).toBeGreaterThanOrEqual(7);
+  it('has the defaults of the Options dialog', () => {
+    expect(DEFAULT_CONFIG).toMatchObject({
+      boardCols: 15,
+      boardRows: 12,
+      handSize: 7,
+      startingCash: 2500,
+      totalSharesPerCompany: 1500,
+      maxSharesPerPurchase: 500,
+      purchaseLimit: false,
+      allowBlanks: false,
+      hideChitsOnPlay: false,
+      randomDividends: false,
+      payDividends: true,
+      randomSharePrices: false,
+      hardShareLimits: false,
+      showDiscard: false,
+      founderBonusShares: 10,
+    });
+    expect(validateGameConfig(DEFAULT_CONFIG)).toEqual([]);
   });
 
-  it('creates an initial game state with dealt hands and empty board', () => {
-    const players = [
-      { name: 'Alice', isAi: false },
-      { name: 'Bot 1', isAi: true },
-      { name: 'Bot 2', isAi: true }
-    ];
-    const state = createInitialGameState(DEFAULT_CONFIG, players, 12345);
-
-    expect(state.board.length).toBe(10);
-    expect(state.board[0]?.length).toBe(12);
-    expect(state.board[0]?.[0]?.type).toBe('empty');
-
-    expect(state.players.length).toBe(3);
-    expect(state.players[0]?.cash).toBe(6000);
-    expect(state.players[0]?.hand.length).toBe(6);
-    expect(state.phase).toBe('place_tile');
-    expect(state.activePlayerIndex).toBe(0);
-
-    // Total tiles pool should be (120 - 18 dealt) = 102
-    expect(state.tilePool.length).toBe(120 - 3 * 6);
+  it('refuses what the Options dialog refuses (1070:0002)', () => {
+    const errors = (c: Partial<GameConfig>) => validateGameConfig({ ...DEFAULT_CONFIG, ...c }).length;
+    expect(errors({ handSize: 0 })).toBe(1);
+    expect(errors({ handSize: 15 })).toBe(1);
+    expect(errors({ boardRows: 11 })).toBe(1);
+    expect(errors({ boardCols: 27 })).toBe(1);
+    expect(errors({ startingCash: 249 })).toBe(1);
+    expect(errors({ totalSharesPerCompany: 499 })).toBe(1);
+    expect(errors({ purchaseLimit: true, maxSharesPerPurchase: 99 })).toBe(1);
+    expect(errors({ purchaseLimit: true, maxSharesPerPurchase: 1501 })).toBe(1);
+    expect(errors({ handSize: 14, boardRows: 26, boardCols: 26, startingCash: 250 })).toBe(0);
   });
 
-  it('produces deterministic tile distribution with the same seed', () => {
-    const players = [
-      { name: 'Alice', isAi: false },
-      { name: 'Bob', isAi: false }
-    ];
-    const state1 = createInitialGameState(DEFAULT_CONFIG, players, 42);
-    const state2 = createInitialGameState(DEFAULT_CONFIG, players, 42);
-
-    expect(state1.tilePool).toEqual(state2.tilePool);
-    expect(state1.players[0]?.hand).toEqual(state2.players[0]?.hand);
-    expect(state1.players[1]?.hand).toEqual(state2.players[1]?.hand);
+  it('has the eight companies in the original order, tiers and prices (1048:10c1)', () => {
+    expect(CLASSIC_COMPANIES.map((c) => [c.name, c.tier, c.basePrice])).toEqual([
+      ['Imperial Oil and Gas', 'high', 40],
+      ['Colored Cube Oil Co.', 'high', 40],
+      ['American Natural Gas Co.', 'mid', 20],
+      ['Oil Arabia, Inc.', 'mid', 20],
+      ['Pyramid Oil Co.', 'mid', 20],
+      ['SupraCo Fuel Resources', 'low', 7.5],
+      ['Weem Oil Refining', 'low', 7.5],
+      ['Purple Oil Company, Int.', 'low', 7.5],
+    ]);
   });
 
-  it('initializes companies in game state properly from config', () => {
-    const players = [{ name: 'Solo', isAi: false }];
-    const state = createInitialGameState(DEFAULT_CONFIG, players, 1);
+  it('deals every hand at the start from one chit per square', () => {
+    const state = createInitialGameState(DEFAULT_CONFIG, ['A', 'B', 'C'], 1);
+    expect(state.players.every((p) => p.hand.length === 7 && p.cash === 2500)).toBe(true);
+    expect(state.tilePool).toHaveLength(180 - 21);
+    expect(new Set(allChits(state).map((t) => `${t.row},${t.col}`)).size).toBe(180);
+    expect(state.board.flat().every((c) => c.type === 'empty')).toBe(true);
+    expect(Object.values(state.companies).every((c) => !c.isActive && c.availableShares === 1500)).toBe(true);
+    expect(state.players[0]!.shares.imperial).toBe(0);
+  });
 
-    for (const companyDef of state.config.companies) {
-      const companyState = state.companies[companyDef.id];
-      expect(companyState).toBeDefined();
-      expect(companyState?.name).toBe(companyDef.name);
-      expect(companyState?.tier).toBe(companyDef.tier);
-      expect(companyState?.color).toBe(companyDef.color);
-      expect(companyState?.size).toBe(0);
-      expect(companyState?.isActive).toBe(false);
-      expect(companyState?.isSafe).toBe(false);
-      expect(companyState?.availableShares).toBe(state.config.totalSharesPerCompany);
+  it('is deterministic for a seed', () => {
+    const deal = (seed: number) => allChits(createInitialGameState(DEFAULT_CONFIG, ['A', 'B'], seed));
+    expect(deal(42)).toEqual(deal(42));
+    expect(deal(42)).not.toEqual(deal(43));
+  });
+
+  it('takes one to six players', () => {
+    const create = (n: number) => () => createInitialGameState(DEFAULT_CONFIG, Array(n).fill('X'), 1);
+    expect(create(0)).toThrow();
+    expect(create(1)).not.toThrow();
+    expect(create(6)).not.toThrow();
+    expect(create(7)).toThrow();
+  });
+
+  it('drops blanks as soon as a computer plays (1008:687f)', () => {
+    const config = { ...DEFAULT_CONFIG, allowBlanks: true, boardRows: 26, boardCols: 26 };
+    expect(allChits(createInitialGameState(config, ['A', 'B'], 1)).some((t) => t.isBlank)).toBe(true);
+    const withComputer = createInitialGameState(config, ['A', { name: 'C', isAi: true }], 1);
+    expect(withComputer.config.allowBlanks).toBe(false);
+    expect(allChits(withComputer).some((t) => t.isBlank)).toBe(false);
+  });
+
+  it('rolls random share costs and dividends in the original ranges (1048:10c1)', () => {
+    const config = { ...DEFAULT_CONFIG, randomSharePrices: true, randomDividends: true };
+    const range = { high: [20, 59, 7.019], mid: [10, 29, 2.019], low: [5, 13, 1.019], custom: [0, 0, 0] };
+    for (let seed = 1; seed <= 100; seed++) {
+      for (const def of createInitialGameState(config, ['A', 'B'], seed).config.companies) {
+        const [min, max, most] = range[def.tier];
+        expect(def.basePrice).toBeGreaterThanOrEqual(min!);
+        expect(def.basePrice).toBeLessThanOrEqual(max!);
+        expect(def.dividendBase).toBeGreaterThanOrEqual(0.02);
+        expect(def.dividendBase).toBeLessThanOrEqual(most! + 1e-9);
+        expect(def.dividendDelta).toBeCloseTo(def.dividendBase! / def.basePrice / (def.tier === 'low' ? 5 : 6), 9);
+        expect(def.priceDelta).toBe(CLASSIC_COMPANIES.find((c) => c.id === def.id)!.priceDelta);
+      }
     }
-  });
-
-  it('initializes player portfolios with 0 shares for all companies', () => {
-    const players = [{ name: 'Player 1', isAi: false }];
-    const state = createInitialGameState(DEFAULT_CONFIG, players, 1);
-    const p1 = state.players[0];
-    expect(p1).toBeDefined();
-    for (const companyDef of state.config.companies) {
-      expect(p1?.shares[companyDef.id]).toBe(0);
-    }
-  });
-
-  it('injects 4 blank tiles into the tile pool when allowBlanks is true', () => {
-    const players = [
-      { name: 'Alice', isAi: false },
-      { name: 'Bob', isAi: false },
-    ];
-    const normalState = createInitialGameState({ ...DEFAULT_CONFIG, allowBlanks: false }, players, 1);
-    const blanksState = createInitialGameState({ ...DEFAULT_CONFIG, allowBlanks: true }, players, 1);
-
-    const normalBlankCount =
-      normalState.tilePool.filter((t) => t.isBlank).length +
-      normalState.players.reduce((sum, p) => sum + p.hand.filter((t) => t.isBlank).length, 0);
-
-    const blanksTotalCount =
-      blanksState.tilePool.filter((t) => t.isBlank).length +
-      blanksState.players.reduce((sum, p) => sum + p.hand.filter((t) => t.isBlank).length, 0);
-
-    expect(normalBlankCount).toBe(0);
-    expect(blanksTotalCount).toBe(4);
-    // Total tiles (pool + hands) should be 120 + 4 = 124
-    const totalTilesWithBlanks =
-      blanksState.tilePool.length +
-      blanksState.players.reduce((sum, p) => sum + p.hand.length, 0);
-    expect(totalTilesWithBlanks).toBe(124);
-  });
-
-  describe('Task 5: 8th Corporation ("Purple Oil Company, Int.") & Economy Randomizers', () => {
-    it('defines Purple Oil Company with correct attributes in CLASSIC_COMPANIES', () => {
-      const purple = CLASSIC_COMPANIES.find((c) => c.id === 'purple');
-      expect(purple).toBeDefined();
-      expect(purple?.name).toBe('Purple Oil Company, Int.');
-      expect(purple?.letter).toBe('P');
-      expect(purple?.tier).toBe('low');
-      expect(purple?.color).toBe('#8b5cf6');
-      expect(purple?.basePrice).toBe(200);
-      expect(purple?.dividendYield).toBe(0.067);
-    });
-
-    it('filters out 8th company purple by default when enableEighthCompany is false or undefined, and includes it when true', () => {
-      const stateWithout = createInitialGameState({ ...DEFAULT_CONFIG, enableEighthCompany: false }, ['P1', 'P2']);
-      expect(stateWithout.companies.purple).toBeUndefined();
-      expect(stateWithout.config.companies.some((c) => c.id === 'purple')).toBe(false);
-
-      const stateWith = createInitialGameState({ ...DEFAULT_CONFIG, enableEighthCompany: true }, ['P1', 'P2']);
-      expect(stateWith.companies.purple).toBeDefined();
-      expect(stateWith.companies.purple?.name).toBe('Purple Oil Company, Int.');
-      expect(stateWith.config.companies.some((c) => c.id === 'purple')).toBe(true);
-    });
-
-    it('randomizes base share prices when randomSharePrices is true', () => {
-      const normalState = createInitialGameState({ ...DEFAULT_CONFIG, randomSharePrices: false }, ['P1'], 42);
-      const randState1 = createInitialGameState({ ...DEFAULT_CONFIG, randomSharePrices: true }, ['P1'], 42);
-      const randState2 = createInitialGameState({ ...DEFAULT_CONFIG, randomSharePrices: true }, ['P1'], 9999);
-
-      // Base prices should vary between seeded random states
-      const normalPrices = normalState.config.companies.map((c) => c.basePrice);
-      const randPrices1 = randState1.config.companies.map((c) => c.basePrice);
-      const randPrices2 = randState2.config.companies.map((c) => c.basePrice);
-
-      expect(randPrices1).not.toEqual(normalPrices);
-      expect(randPrices1).not.toEqual(randPrices2);
-      // All random prices should be valid positive increments of $100
-      randPrices1.forEach((price) => {
-        expect(price).toBeGreaterThanOrEqual(100);
-        expect(price % 100).toBe(0);
-      });
-    });
-
-    it('randomizes dividend yields when randomDividends is true', () => {
-      const normalState = createInitialGameState({ ...DEFAULT_CONFIG, randomDividends: false }, ['P1'], 42);
-      const randState1 = createInitialGameState({ ...DEFAULT_CONFIG, randomDividends: true }, ['P1'], 42);
-      const randState2 = createInitialGameState({ ...DEFAULT_CONFIG, randomDividends: true }, ['P1'], 9999);
-
-      const normalYields = normalState.config.companies.map((c) => c.dividendYield);
-      const randYields1 = randState1.config.companies.map((c) => c.dividendYield);
-      const randYields2 = randState2.config.companies.map((c) => c.dividendYield);
-
-      expect(randYields1).not.toEqual(normalYields);
-      expect(randYields1).not.toEqual(randYields2);
-      randYields1.forEach((yieldRate) => {
-        expect(yieldRate).toBeGreaterThan(0.01);
-        expect(yieldRate).toBeLessThan(0.30);
-      });
-    });
   });
 });

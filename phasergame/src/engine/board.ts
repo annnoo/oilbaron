@@ -1,12 +1,7 @@
-import { DEFAULT_CONFIG } from './config';
-import type { CellState, CompanyId, CompanyState, TileCoord } from './types';
+import { shuffle } from './random';
+import type { CellState, CompanyId, CompanyState, HandTile, TileCoord } from './types';
 
-export type MoveClassificationType =
-  | 'isolated'
-  | 'expansion'
-  | 'founding'
-  | 'merger'
-  | 'illegal_safe_merger';
+export type MoveClassificationType = MoveClassification['type'];
 
 export interface MoveClassificationIsolated {
   type: 'isolated';
@@ -24,6 +19,8 @@ export interface MoveClassificationFounding {
   type: 'founding';
   coord: TileCoord;
   connectedCoords: TileCoord[];
+  /** All eight companies are active, so the chit cannot be placed this turn. */
+  blocked: boolean;
 }
 
 export interface MoveClassificationMerger {
@@ -32,6 +29,7 @@ export interface MoveClassificationMerger {
   participatingCompanyIds: CompanyId[];
 }
 
+/** Never returned: the original has no safe companies. Kept so that UI code compiles. */
 export interface MoveClassificationIllegalSafeMerger {
   type: 'illegal_safe_merger';
   coord: TileCoord;
@@ -163,146 +161,64 @@ export function getContiguousCoordinates(
   return result;
 }
 
-/**
- * Checks if a company is safe from acquisition.
- * A company is safe if marked isSafe or if its size reaches or exceeds the safe threshold.
- */
-export function isCompanySafe(
-  company: CompanyState | undefined,
-  safeThreshold: number = DEFAULT_CONFIG.safeThreshold
-): boolean {
-  if (!company) return false;
-  return company.isSafe === true || (company.size !== undefined && company.size >= safeThreshold);
+/** Always false: every merger is allowed in the original, whatever the sizes. */
+export function isCompanySafe(_company?: CompanyState, _safeThreshold?: number): boolean {
+  return false;
 }
 
 /**
- * Collects the newly placed coordinate plus all contiguous unincorporated coordinates
- * reachable from adjacent unincorporated tiles.
- */
-function collectConnectedUnincorporated(
-  placedCoord: TileCoord,
-  unincorporatedNeighbors: readonly TileCoord[],
-  board: readonly (readonly CellState[])[]
-): TileCoord[] {
-  const connectedSet = new Set<string>();
-  connectedSet.add(`${placedCoord.row},${placedCoord.col}`);
-
-  for (const uninc of unincorporatedNeighbors) {
-    const cluster = getContiguousCoordinates(board, uninc);
-    for (const c of cluster) {
-      connectedSet.add(`${c.row},${c.col}`);
-    }
-  }
-
-  return Array.from(connectedSet).map((s) => {
-    const [r, c] = s.split(',').map(Number);
-    return { row: r!, col: c! };
-  });
-}
-
-/**
- * Evaluates the board topology around a placed tile coordinate and classifies the move:
- * - 'isolated': no occupied adjacent tiles
- * - 'expansion': exactly 1 distinct adjacent active company
- * - 'founding': 1+ adjacent unincorporated chits and 0 active companies
- * - 'merger': 2+ distinct active companies with < 2 safe companies
- * - 'illegal_safe_merger': 2+ distinct safe companies connected
+ * Classifies what placing a chit at `coord` would do (1008:1abd, 1008:2448, 1008:51fd):
+ * - 'isolated': no neighbours
+ * - 'expansion': exactly one neighbouring company
+ * - 'founding': neighbouring single squares and no company
+ * - 'merger': two or more neighbouring companies
+ *
+ * Only the directly adjacent single squares join, never whole chains of them.
  */
 export function classifyMove(
   board: readonly (readonly CellState[])[],
   coord: TileCoord,
   companies: Partial<Record<CompanyId, CompanyState>> = {},
-  safeThreshold: number = DEFAULT_CONFIG.safeThreshold
+  _safeThreshold?: number
 ): MoveClassification {
-  const rows = board.length;
-  const cols = board[0]?.length ?? 0;
-  const neighbors = getAdjacentCoords(coord, rows, cols);
+  const companyIds = new Set<CompanyId>();
+  const connectedCoords: TileCoord[] = [{ row: coord.row, col: coord.col }];
 
-  const adjacentCompanyIdsSet = new Set<CompanyId>();
-  const unincorporatedNeighbors: TileCoord[] = [];
-
-  for (const n of neighbors) {
-    const cell = board[n.row]?.[n.col];
-    if (!cell) continue;
-
-    if (cell.type === 'company') {
-      adjacentCompanyIdsSet.add(cell.companyId);
-    } else if (cell.type === 'unincorporated') {
-      unincorporatedNeighbors.push(n);
-    }
+  for (const n of getAdjacentCoords(coord, board.length, board[0]?.length ?? 0)) {
+    const cell = board[n.row]![n.col]!;
+    if (cell.type === 'company') companyIds.add(cell.companyId);
+    else if (cell.type === 'unincorporated') connectedCoords.push(n);
   }
 
-  const adjacentCompanyIds = Array.from(adjacentCompanyIdsSet);
-
-  if (adjacentCompanyIds.length >= 2) {
-    const safeCompanyIds = adjacentCompanyIds.filter((id) =>
-      isCompanySafe(companies[id], safeThreshold)
-    );
-
-    if (safeCompanyIds.length >= 2) {
-      return {
-        type: 'illegal_safe_merger',
-        coord,
-        safeCompanyIds,
-        participatingCompanyIds: adjacentCompanyIds,
-      };
-    }
-
-    return {
-      type: 'merger',
-      coord,
-      participatingCompanyIds: adjacentCompanyIds,
-    };
+  const participatingCompanyIds = [...companyIds];
+  if (participatingCompanyIds.length >= 2) {
+    return { type: 'merger', coord, participatingCompanyIds };
   }
-
-  if (adjacentCompanyIds.length === 1) {
-    const companyId = adjacentCompanyIds[0]!;
-    const connectedCoords = collectConnectedUnincorporated(
-      coord,
-      unincorporatedNeighbors,
-      board
-    );
-
-    return {
-      type: 'expansion',
-      coord,
-      companyId,
-      connectedCoords,
-    };
+  if (participatingCompanyIds.length === 1) {
+    return { type: 'expansion', coord, companyId: participatingCompanyIds[0]!, connectedCoords };
   }
-
-  if (unincorporatedNeighbors.length >= 1) {
-    const connectedCoords = collectConnectedUnincorporated(
-      coord,
-      unincorporatedNeighbors,
-      board
-    );
-
-    return {
-      type: 'founding',
-      coord,
-      connectedCoords,
-    };
+  if (connectedCoords.length > 1) {
+    const all = Object.values(companies);
+    const blocked = all.length > 0 && all.every((c) => c?.isActive);
+    return { type: 'founding', coord, connectedCoords, blocked };
   }
-
-  return {
-    type: 'isolated',
-    coord,
-  };
+  return { type: 'isolated', coord };
 }
 
 /**
- * Determines whether a tile move is unplayable/dead (would merge two or more safe companies).
+ * Whether a chit cannot be placed this turn. That is only so when it would found a
+ * company while all eight are active; it can still be discarded (1008:38c8).
  */
 export function isTileDead(
   board: readonly (readonly CellState[])[],
-  coord: TileCoord,
+  coord: HandTile,
   companies: Partial<Record<CompanyId, CompanyState>> = {},
-  safeThreshold: number = DEFAULT_CONFIG.safeThreshold
+  _safeThreshold?: number
 ): boolean {
   if (coord.isBlank) return false;
-  const result = classifyMove(board, coord, companies, safeThreshold);
-  return result.type === 'illegal_safe_merger';
+  if (coord.blocked) return true;
+  const move = classifyMove(board, coord, companies);
+  return move.type === 'founding' && move.blocked;
 }
 
 /**
@@ -341,24 +257,36 @@ export function isValidCoord(coord: TileCoord, rows: number = 26, cols: number =
   return coord.row >= 0 && coord.row < rows && coord.col >= 0 && coord.col < cols;
 }
 
-/**
- * Generates an array of all coordinate tiles for a grid of dimension `rows x cols`,
- * with optional wildcard blank tiles.
- */
-export function generateTilePool(rows: number, cols: number, allowBlanks: boolean = false): TileCoord[] {
+/** All squares of the board, row by row. */
+export function generateTilePool(rows: number, cols: number): TileCoord[] {
   const tiles: TileCoord[] = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      tiles.push({ row: r, col: c });
-    }
-  }
-  if (allowBlanks) {
-    const blankCount = 4;
-    for (let i = 0; i < blankCount; i++) {
-      tiles.push({ row: -1, col: -1 - i, isBlank: true });
-    }
+  for (let row = 0; row < rows; row++) {
+    for (let col = 0; col < cols; col++) tiles.push({ row, col });
   }
   return tiles;
+}
+
+/**
+ * Lays out every draw of the game in advance. The original draws `rows * cols` chits in
+ * total; with blanks on, each draw has a 1 in 80 chance to be a blank instead of a square
+ * (1008:21eb). The squares those blanks displace go to `reserve`.
+ */
+export function createDrawPile(
+  rows: number,
+  cols: number,
+  allowBlanks: boolean,
+  rng: () => number
+): { pool: TileCoord[]; reserve: TileCoord[] } {
+  const squares = shuffle(generateTilePool(rows, cols), rng);
+  if (!allowBlanks) return { pool: squares, reserve: [] };
+
+  let blanks = 0;
+  const pool = Array.from({ length: rows * cols }, (): TileCoord => {
+    if (Math.floor(rng() * 80) !== 2) return squares.shift()!;
+    blanks++;
+    return { row: -1, col: -blanks, isBlank: true };
+  });
+  return { pool, reserve: squares };
 }
 
 /**
@@ -452,3 +380,18 @@ export function getNeighborDetails(
   });
 }
 
+/**
+ * Square name as printed on the original's board: column letter, then row number ("O12").
+ */
+export function formatSquare(coord: TileCoord): string {
+  return coord.isBlank ? 'BLANK' : `${String.fromCharCode(65 + coord.col)}${coord.row + 1}`;
+}
+
+/** Parses an original square name such as "O12". Returns null if it is not one. */
+export function parseSquare(text: string, rows: number = 26, cols: number = 26): TileCoord | null {
+  const match = text.trim().toUpperCase().match(/^([A-Z])([1-9]|[12][0-9])$/);
+  if (!match) return null;
+  const col = match[1]!.charCodeAt(0) - 65;
+  const row = Number(match[2]) - 1;
+  return row < rows && col < cols ? { row, col } : null;
+}

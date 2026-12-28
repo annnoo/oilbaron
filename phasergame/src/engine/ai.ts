@@ -1,907 +1,636 @@
-import {
-  classifyMove,
-  isTileDead,
-  getAdjacentCoords,
-} from './board';
-import { createInitialGameState, DEFAULT_CONFIG } from './config';
-import {
-  calculateSharePrice,
-  getCompanyDefinition,
-  validateSharePurchases,
-} from './market';
-import {
-  calculateMergerBonuses,
-  determineSurvivingCompany,
-} from './merger';
-import {
-  gameReducer,
-  hasPlayableTile,
-  isGameOver,
-  liquidateGame,
-} from './reducer';
+import { createInitialGameState } from './config';
+import { createRng } from './random';
+import { calculateNetWorth, calculateSharePrice, countHeldShares, getPurchaseAllowance } from './market';
+import { calculateMajorityBonus } from './merger';
+import { gameReducer } from './reducer';
 import type {
-  CellState,
   CompanyId,
-  CompanyState,
   GameConfig,
   GameState,
+  HandTile,
   PlayerState,
   ShareDispositionChoices,
   SharePurchase,
+  ShareSale,
   TileCoord,
 } from './types';
 
-/**
- * Checks whether placing a specific coordinate is legally valid according to engine rules.
+/*
+ * The computer players of the original, ported routine by routine. The addresses name the
+ * routine in decompile/. Odd-looking details are the original's and are kept on purpose:
+ * tests replay recorded games of the original and expect every decision to be the same.
  */
-function isTileLegalToPlay(
-  tile: TileCoord,
-  board: readonly (readonly CellState[])[],
-  companies: Record<CompanyId, CompanyState>,
-  config: GameConfig
-): boolean {
-  if (
-    tile.row < 0 ||
-    tile.row >= config.boardRows ||
-    tile.col < 0 ||
-    tile.col >= config.boardCols
-  ) {
-    return false;
-  }
-  const cell = board[tile.row]?.[tile.col];
-  if (!cell || cell.type !== 'empty') {
-    return false;
-  }
-  if (isTileDead(board, tile, companies, config.safeThreshold)) {
-    return false;
-  }
-  const classification = classifyMove(board, tile, companies, config.safeThreshold);
-  if (classification.type === 'illegal_safe_merger') {
-    return false;
-  }
-  if (classification.type === 'founding') {
-    const hasAvailable = config.companies.some((def) => !companies[def.id]?.isActive);
-    if (!hasAvailable) {
-      return false;
-    }
-  }
-  return true;
+
+type Difficulty = 'dumb' | 'smart';
+
+const EMPTY = 0;
+const SINGLE = 9;
+
+/** Neighbour offsets as [column, row] in the original's scan order: left, up, down, right. */
+const NEIGHBOURS = [[-1, 0], [0, -1], [0, 1], [1, 0]] as const;
+
+/** Working copy of the game as the original's routines see it. Companies are 1..8. */
+interface View {
+  state: GameState;
+  me: number;
+  /** grid[column][row]: 0 empty, 1..8 company, 9 single square */
+  grid: number[][];
+  ids: (CompanyId | null)[];
+  price: number[];
+  increment: number[];
+  shares: number[][];
+  held: number[];
+  wealth: number[];
+  activeCount: number;
+  limit: number;
 }
 
-/**
- * Scores a candidate tile placement based on expected strategic return:
- * - Founding: High priority due to free founder bonus shares and immediate ownership.
- * - Expansion: Evaluates share price growth for held companies vs opponent holdings.
- * - Merger: Evaluates net shareholder cash bonuses and share appreciation.
- * - Isolated: Neutral baseline.
- */
-function evaluateTileMoveUtility(
-  state: GameState,
-  player: PlayerState,
-  tile: TileCoord
-): number {
-  const classification = classifyMove(
-    state.board,
-    tile,
-    state.companies,
-    state.config.safeThreshold
+function createView(state: GameState, me: number): View {
+  const { companies, boardRows, boardCols, totalSharesPerCompany } = state.config;
+  const ids: (CompanyId | null)[] = [null, ...companies.map((def) => def.id)];
+  const price = [0, ...companies.map((def) => calculateSharePrice(def, state.companies[def.id]?.size ?? 0))];
+  const grid = Array.from({ length: boardCols }, (_, col) =>
+    Array.from({ length: boardRows }, (_, row) => {
+      const cell = state.board[row]![col]!;
+      if (cell.type === 'company') return ids.indexOf(cell.companyId);
+      return cell.type === 'unincorporated' ? SINGLE : EMPTY;
+    })
   );
+  return {
+    state,
+    me,
+    grid,
+    ids,
+    price,
+    increment: [0, ...companies.map((def) => def.priceDelta)],
+    shares: state.players.map((p) => [0, ...companies.map((def) => p.shares[def.id] ?? 0)]),
+    held: [0, ...companies.map((def) => countHeldShares(state.players, def.id))],
+    wealth: state.players.map((p) => calculateNetWorth(p, state.companies, companies)),
+    activeCount: price.filter((p) => p > 0).length,
+    limit: totalSharesPerCompany,
+  };
+}
 
-  switch (classification.type) {
-    case 'founding': {
-      // Free founder shares provide instant wealth and commanding lead
-      const founderBonus = state.config.founderBonusShares;
-      const connectedCount = classification.connectedCoords.length;
-      return 5000 + founderBonus * 250 + connectedCount * 100;
+function companyNumbers(view: View): number[] {
+  return view.ids.map((_, c) => c).slice(1);
+}
+
+/** 1008:80b8 */
+function companySize(view: View, company: number): number {
+  let size = 0;
+  for (const column of view.grid) for (const value of column) if (value === company) size++;
+  return size;
+}
+
+/** 1008:813e: open squares around a company, counted once per touching square. */
+function openEdges(view: View, company: number): number {
+  let edges = 0;
+  view.grid.forEach((column, col) =>
+    column.forEach((value, row) => {
+      if (value !== company) return;
+      for (const [dc, dr] of NEIGHBOURS) if (view.grid[col + dc]?.[row + dr] === EMPTY) edges++;
+    })
+  );
+  return edges;
+}
+
+/** 1008:1abd: what a square becomes: the dearest neighbouring company, else a single. */
+function joinedCompany(view: View, { col, row }: TileCoord): number {
+  let joined = SINGLE;
+  let best = 0;
+  for (const [dc, dr] of NEIGHBOURS) {
+    const value = view.grid[col + dc]?.[row + dr] ?? EMPTY;
+    if (value !== EMPTY && value !== SINGLE && view.price[value]! > best) {
+      joined = value;
+      best = view.price[value]!;
     }
+  }
+  return joined;
+}
 
-    case 'expansion': {
-      const companyId = classification.companyId;
-      const comp = state.companies[companyId]!;
-      const def = getCompanyDefinition(state.config.companies, companyId);
-      const priceDelta = def?.priceDelta ?? 100;
-      const addedTiles = classification.connectedCoords.length;
+/** The last other company around a square, or null. */
+function otherNeighbour(view: View, { col, row }: TileCoord, own: number): number | null {
+  let other: number | null = null;
+  for (const [dc, dr] of NEIGHBOURS) {
+    const value = view.grid[col + dc]?.[row + dr] ?? EMPTY;
+    if (value !== EMPTY && value !== SINGLE && value !== own) other = value;
+  }
+  return other;
+}
 
-      const myShares = player.shares[companyId] ?? 0;
-      const totalOpponentShares = state.players.reduce((sum, p) => {
-        if (p.id === player.id) return sum;
-        return sum + (p.shares[companyId] ?? 0);
-      }, 0);
-
-      const myGain = myShares * priceDelta * addedTiles;
-      const opponentGain = totalOpponentShares * priceDelta * addedTiles;
-
-      let safeBonus = 0;
-      if (
-        !comp.isSafe &&
-        comp.size + addedTiles >= state.config.safeThreshold &&
-        myShares > 0
-      ) {
-        safeBonus = 1000;
-      }
-
-      return 1000 + myGain * 2 - opponentGain * 0.5 + safeBonus;
-    }
-
-    case 'merger': {
-      let utility = 2000;
-      const survivorInfo = determineSurvivingCompany(
-        classification.participatingCompanyIds,
-        state.companies
-      );
-
-      const likelySurvivorId = survivorInfo.hasTie
-        ? survivorInfo.tiedCompanyIds[0]!
-        : survivorInfo.survivorId!;
-
-      const defSurvivor = getCompanyDefinition(state.config.companies, likelySurvivorId);
-      const survivorPriceDelta = defSurvivor?.priceDelta ?? 100;
-
-      let totalDefunctTiles = 0;
-
-      for (const id of classification.participatingCompanyIds) {
-        if (id === likelySurvivorId) continue;
-        const comp = state.companies[id]!;
-        totalDefunctTiles += comp.size;
-        const def = getCompanyDefinition(state.config.companies, id);
-        if (!def) continue;
-
-        const prePrice = calculateSharePrice(def, comp.size);
-        const bonuses = calculateMergerBonuses(id, prePrice, state.players);
-        const myBonus = bonuses[player.id] ?? 0;
-        const totalOppBonus = state.players.reduce((sum, p) => {
-          if (p.id === player.id) return sum;
-          return sum + (bonuses[p.id] ?? 0);
-        }, 0);
-
-        const myDefunctShares = player.shares[id] ?? 0;
-        const defunctLiquidation = myDefunctShares * prePrice;
-
-        utility += myBonus * 2 - totalOppBonus * 0.5 + defunctLiquidation;
-      }
-
-      const mySurvivorShares = player.shares[likelySurvivorId] ?? 0;
-      const survivorAppreciation =
-        mySurvivorShares * survivorPriceDelta * (totalDefunctTiles + 1);
-      utility += survivorAppreciation;
-
-      return utility;
-    }
-
-    case 'isolated': {
-      const neighbors = getAdjacentCoords(
-        tile,
-        state.config.boardRows,
-        state.config.boardCols
-      );
-      const emptyNeighbors = neighbors.filter(
-        (n) => state.board[n.row]?.[n.col]?.type === 'empty'
-      );
-      return 100 + emptyNeighbors.length * 5;
-    }
-
-    default:
-      return -10000;
+/** Runs `fn` with a square provisionally set to a value. */
+function withCell<T>(view: View, { col, row }: TileCoord, value: number, fn: () => T): T {
+  const column = view.grid[col]!;
+  const before = column[row]!;
+  column[row] = value;
+  try {
+    return fn();
+  } finally {
+    column[row] = before;
   }
 }
 
+/** 1008:8826: holds more shares of a company than every other player. */
+function hasMajority(view: View, company: number, player: number): boolean {
+  const own = view.shares[player]![company]!;
+  return own > 0 && view.shares.every((s, i) => i === player || s[company]! < own);
+}
+
 /**
- * Selects the optimal legal tile to place from the specified player's hand.
- * Supports 'smart' (deterministic optimal utility) and 'dumb' (authentic 1993
- * OILBARON.EXE Random(100) noise injection resulting in suboptimal plays).
- * Returns null if no legal moves exist.
+ * 1008:826e: the closest other company and its distance. Distances of 7 and more are not
+ * seen, and the search ends early once something within 2 is found.
  */
+function nearestCompany(view: View, own: number): { company: number; distance: number } {
+  if (view.activeCount < 2) return { company: own, distance: 7 };
+  const { grid } = view;
+  let best = { company: 1, distance: 7 };
+  for (let col = 0; col < grid.length; col++) {
+    for (let row = 0; row < grid[col]!.length; row++) {
+      if (grid[col]![row] !== own) continue;
+      for (let c = 0; c < grid.length; c++) {
+        for (let r = 0; r < grid[c]!.length; r++) {
+          const value = grid[c]![r]!;
+          if (value === EMPTY || value === SINGLE || value === own) continue;
+          const distance = Math.sqrt((c - col) ** 2 + (r - row) ** 2);
+          if (distance < best.distance) best = { company: value, distance };
+          if (best.distance <= 2) return best;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * 1008:88d9: what a merger of two companies is worth to a player. Counts the majority
+ * bonus, the gain from trading shares and the growth of the survivor. Only the player who
+ * gains most gets a positive answer; everybody else gets -5.
+ */
+function mergerValue(view: View, a: number, b: number, me: number): number {
+  const { state, price, shares } = view;
+  const [defunct, survivor] = price[b]! <= price[a]! ? [b, a] : [a, b];
+  let growthSquares = companySize(view, defunct);
+  const survivorSize = companySize(view, survivor);
+  if (growthSquares + survivorSize > 45) growthSquares = 45 - survivorSize;
+  const growth = Math.max(0, growthSquares) * view.increment[survivor]!;
+  const tradeGain = (price[survivor]! + growth) / 2 - price[defunct]!;
+  let tradeable = (view.limit - view.held[survivor]!) * 2;
+
+  const values: number[] = [];
+  for (let i = 0; i < shares.length; i++) {
+    const player = (me + i) % shares.length;
+    let value = 0;
+    if (hasMajority(view, defunct, player)) {
+      value = calculateMajorityBonus(state.config.companies[defunct - 1]!, price[defunct]!);
+    }
+    if (tradeGain > 0) {
+      let traded = shares[player]![defunct]!;
+      if (state.config.hardShareLimits) {
+        traded = Math.min(traded, tradeable);
+        tradeable -= traded;
+      }
+      value += traded * tradeGain;
+    }
+    values[player] = value + shares[player]![survivor]! * growth;
+  }
+
+  const best = values.reduce((max, value, i) => (value > values[max]! ? i : max), 0);
+  return best === me ? values[me]! : -5;
+}
+
+// ---------------------------------------------------------------------------
+// Founding
+// ---------------------------------------------------------------------------
+
+/** Prices the founding routine assumes, whatever the real ones are (1048:0923). */
+const TIER_PRICE = { high: 40, mid: 20, low: 7.5, custom: 7.5 } as const;
+
+/**
+ * 1048:0988: the company a computer founds. Starts with the first inactive one; every later
+ * one replaces it if the player still holds more than half of its shares or could afford a
+ * large part of it.
+ */
+function companyToFound(view: View): number {
+  const { state, me, price, shares, limit } = view;
+  const { cash } = state.players[me]!;
+  let choice = 0;
+  for (const c of companyNumbers(view)) {
+    if (price[c] !== 0) continue;
+    if (choice === 0) choice = c;
+    const tierPrice = TIER_PRICE[state.config.companies[c - 1]!.tier];
+    if (
+      shares[me]![c]! > Math.floor(limit / 2) ||
+      cash / tierPrice > (limit * 3) / 5 ||
+      view.wealth[me]! / tierPrice > (limit * 2) / 3
+    ) {
+      choice = c;
+    }
+  }
+  return choice;
+}
+
+/** The company the active computer player founds. */
+export function getBestFoundedCompany(
+  state: GameState,
+  availableCompanyIds: readonly CompanyId[]
+): CompanyId {
+  if (availableCompanyIds.length === 0) throw new Error('No available companies to found');
+  const view = createView(state, state.activePlayerIndex);
+  const choice = view.ids[companyToFound(view)];
+  return choice && availableCompanyIds.includes(choice) ? choice : availableCompanyIds[0]!;
+}
+
+// ---------------------------------------------------------------------------
+// Choosing a chit
+// ---------------------------------------------------------------------------
+
+/** 1008:91bd */
+function foundingValue(view: View): number {
+  const company = companyToFound(view);
+  const base = company > 0 ? view.state.config.companies[company - 1]!.basePrice : 0;
+  let value = base * 10 * 1.25;
+  if (view.held[company]! < Math.floor((view.limit * 2) / 3)) value += view.wealth[view.me]! * 0.2;
+  return value;
+}
+
+/** 1008:93e6. The square is already set to `own` in the grid. */
+function expansionValue(view: View, tile: TileCoord, own: number): number {
+  const { me, price, shares } = view;
+  if (!hasMajority(view, own, me)) return -100;
+  let value = shares[me]![own]! * view.increment[own]!;
+  const after = nearestCompany(view, own);
+  if (
+    after.company !== own &&
+    (price[own]! > price[after.company]! || hasMajority(view, after.company, me))
+  ) {
+    const before = withCell(view, tile, EMPTY, () => nearestCompany(view, own));
+    if (after.distance < 4 && after.distance < before.distance) {
+      value += mergerValue(view, before.company, own, me) * 1.2;
+    }
+  }
+  return value;
+}
+
+function scoreTile(view: View, tile: TileCoord): { score: number; grows: boolean } {
+  const joined = joinedCompany(view, tile);
+  if (joined === SINGLE) {
+    const founds = NEIGHBOURS.some(
+      ([dc, dr]) => view.grid[tile.col + dc]?.[tile.row + dr] === SINGLE
+    );
+    return { score: founds ? foundingValue(view) : 1, grows: false };
+  }
+  return withCell(view, tile, joined, () => {
+    const other = otherNeighbour(view, tile, joined);
+    const score =
+      other === null
+        ? expansionValue(view, tile, joined)
+        : mergerValue(view, other, joined, view.me);
+    return { score, grows: true };
+  });
+}
+
+export interface TileDecision {
+  /** Chit to place, or null to discard instead. */
+  place: HandTile | null;
+  discard: HandTile | null;
+  /** The hand with the ages the decision leaves behind. */
+  hand: HandTile[];
+}
+
+/**
+ * 1008:963a: picks the chit with the highest score above 0. A chit that would help to
+ * extend or merge a company is passed over in every second turn it is held, because a
+ * positive score resets the age of older chits and only aged ones are eligible. Dumb
+ * players multiply each score by a random factor. Without a candidate the first chit of
+ * the rack is discarded.
+ */
+export function decideTile(
+  state: GameState,
+  playerIndex: number,
+  difficulty: Difficulty = state.players[playerIndex]?.aiDifficulty ?? 'smart',
+  rng: () => number = Math.random
+): TileDecision {
+  const view = createView(state, playerIndex);
+  const hand = state.players[playerIndex]!.hand.map((tile): HandTile => ({ ...tile }));
+  let place: HandTile | null = null;
+  let best = 0;
+
+  for (const tile of hand) {
+    if (tile.isBlank || tile.blocked) continue;
+    const { score, grows } = scoreTile(view, tile);
+    const age = tile.age ?? 1;
+    if (grows && score > 0 && age > 1) tile.age = 0;
+    const weighted =
+      difficulty === 'dumb' ? (Math.floor(rng() * 100) * score) / 100 + 0.01 : score;
+    if ((tile.age ?? 1) > 0 && weighted > best) {
+      best = weighted;
+      place = tile;
+    }
+  }
+  return { place, discard: place ? null : (hand[0] ?? null), hand };
+}
+
+/** The chit a computer would place, or null if it would rather discard one. */
 export function getBestTileMove(
   state: GameState,
   playerIndex: number,
-  difficulty?: 'dumb' | 'smart',
-  rng: ((candidate: TileCoord) => number) = Math.random
+  difficulty?: Difficulty,
+  rng: () => number = Math.random
 ): TileCoord | null {
-  const player = state.players[playerIndex];
-  if (!player || player.hand.length === 0) {
-    return null;
-  }
+  return decideTile(state, playerIndex, difficulty, rng).place;
+}
 
-  const playableTiles = player.hand.filter((tile) =>
-    isTileLegalToPlay(tile, state.board, state.companies, state.config)
-  );
+// ---------------------------------------------------------------------------
+// Buying and selling
+// ---------------------------------------------------------------------------
 
-  if (playableTiles.length === 0) {
-    return null;
-  }
+/** 1008:9c3e: for a chit that merges, the company whose shares are worth holding. */
+function mergerTarget(view: View, tile: TileCoord): number | null {
+  const joined = joinedCompany(view, tile);
+  if (joined === SINGLE) return null;
+  return withCell(view, tile, joined, () => {
+    const other = otherNeighbour(view, tile, joined);
+    if (other === null) return null;
+    const { price, increment } = view;
+    const [defunct, survivor] = price[joined]! <= price[other]! ? [joined, other] : [other, joined];
+    const worth = price[survivor]! + (companySize(view, defunct) * increment[survivor]!) / 2;
+    return worth < price[defunct]! ? survivor : defunct;
+  });
+}
 
-  const effectiveDifficulty = difficulty ?? player.aiDifficulty ?? 'smart';
-
-  if (effectiveDifficulty === 'smart') {
-    let bestTile = playableTiles[0]!;
-    let bestScore = evaluateTileMoveUtility(state, player, bestTile);
-
-    for (let i = 1; i < playableTiles.length; i++) {
-      const candidate = playableTiles[i]!;
-      const score = evaluateTileMoveUtility(state, player, candidate);
-      if (score > bestScore) {
-        bestScore = score;
-        bestTile = candidate;
-      } else if (score === bestScore) {
-        // Deterministic tiebreak
-        if (
-          candidate.row * 1000 + candidate.col <
-          bestTile.row * 1000 + bestTile.col
-        ) {
-          bestTile = candidate;
-        }
-      }
+/** 1008:a1da: the richest opponent has more than 35% of their wealth in a company. */
+function richestOpponentBets(view: View, company: number): boolean {
+  let richest = 0;
+  let wealth = 0;
+  view.wealth.forEach((w, i) => {
+    if (i !== view.me && w > wealth) {
+      richest = i;
+      wealth = w;
     }
+  });
+  return (view.shares[richest]![company]! * view.price[company]!) / view.wealth[richest]! > 0.35;
+}
 
-    return bestTile;
-  }
+/** Open edges a company of a given size should have to be worth buying. */
+function wantedEdges(size: number): number {
+  if (size === 2) return 5;
+  if (size === 3) return 7;
+  if (size === 4) return 8;
+  if (size >= 5 && size <= 7) return 10;
+  if (size >= 8 && size <= 10) return 15;
+  return 0;
+}
 
-  // Dumb AI: In 1993 OILBARON.EXE (ai.c:710-732), uniform random noise is added
-  // to candidate scores, causing erratic tile choices and suboptimal plays.
-  const getCandidateScore = (t: TileCoord) => {
-    const baseScore = evaluateTileMoveUtility(state, player, t);
-    const noise = rng(t) * 10000;
-    return baseScore + noise;
-  };
+/** First part of 1008:a397: how much of the money should go into each company. */
+function shareWeights(view: View, tiles: readonly TileCoord[], difficulty: Difficulty, rng: () => number): number[] {
+  const { state, me, price, increment, shares } = view;
+  const { cash } = state.players[me]!;
+  const companies = companyNumbers(view);
+  const last = companies.length;
+  const weight = view.ids.map(() => 0.25);
 
-  let bestTile = playableTiles[0]!;
-  let bestScore = getCandidateScore(bestTile);
-
-  for (let i = 1; i < playableTiles.length; i++) {
-    const candidate = playableTiles[i]!;
-    const score = getCandidateScore(candidate);
-    if (score > bestScore) {
-      bestScore = score;
-      bestTile = candidate;
+  for (const c of [...companies].reverse()) {
+    const p = price[c]!;
+    if (p <= 0) continue;
+    const size = companySize(view, c);
+    const near = nearestCompany(view, c);
+    if (near.distance < 2) {
+      weight[c]! += p * 2 < price[near.company]! + increment[near.company]! * size ? 0.4 : 0.17;
+    }
+    const largest = Math.max(0, ...shares.map((s) => s[c]!));
+    if (p * largest > cash * 0.6) weight[c]! -= 0.07;
+    if (largest - shares[me]![c]! < cash / 3 / p) weight[c]! += 0.15;
+    if (richestOpponentBets(view, c)) weight[c]! += 0.15;
+    const wanted = wantedEdges(size);
+    if (wanted > 0) {
+      const edges = openEdges(view, c);
+      if (edges < wanted) weight[c]! -= 0.08;
+      if (edges < Math.floor((wanted * 2) / 3)) weight[c]! -= 0.1;
     }
   }
 
-  return bestTile;
+  // Mergers this player could bring about with the chits left in hand
+  let bestMerger = 0;
+  let lastTarget = 1;
+  for (const tile of tiles) {
+    const target = mergerTarget(view, tile);
+    if (target === null) continue;
+    lastTarget = target;
+    const other = nearestCompany(view, target).company;
+    weight[target]! += 0.15;
+    weight[other]! += 0.07;
+    const value = mergerValue(view, other, target, me);
+    if (value > 0) weight[target]! += 0.15;
+    bestMerger = Math.max(bestMerger, value);
+  }
+  if (bestMerger > 0) weight[lastTarget]! += 0.3;
+
+  // Companies this player could extend
+  for (const tile of tiles) {
+    const joined = joinedCompany(view, tile);
+    if (joined !== SINGLE) weight[joined]! += 0.45;
+  }
+
+  // The three cheapest companies
+  const cheapest = companies.filter((c) => price[c]! > 0).sort((a, b) => price[a]! - price[b]!).slice(0, 3);
+  for (const c of cheapest) {
+    weight[c] = weight[c]! / 5 + weight[c]! + 0.2;
+    // The original tests a left-over variable here, which always means the last company.
+    if (richestOpponentBets(view, last)) weight[last]! += 0.1;
+    if (weight[c] === 0) weight[c] = 0.15;
+  }
+
+  for (const c of companies) {
+    if (companySize(view, c) > 44) weight[c] = 0;
+    if (difficulty === 'dumb' && price[c]! > 0) weight[c]! *= Math.floor(rng() * 100) / 100 + 0.01;
+    weight[c] = Math.max(0, weight[c]!);
+    // Applies to inactive companies too, which is why computers rarely spend everything at once
+    if (difficulty === 'smart') weight[c] = Math.exp(Math.exp(weight[c]!));
+  }
+  const total = companies.reduce((sum, c) => sum + weight[c]!, 0) || 1;
+  return weight.map((w) => w / total);
+}
+
+export interface ShareTrades {
+  sales: ShareSale[];
+  purchases: SharePurchase[];
 }
 
 /**
- * Chooses the best company to found from the available inactive companies.
- * Prefers low-cost tiers for cheap entry and rapid growth, companies where the
- * player holds legacy shares from previous mergers, and companies with ample bank stock.
+ * 1008:a397: a computer sells everything it holds and buys anew by weight, up to three
+ * rounds while $200 or more are left, then spends the rest in company order. Returned is
+ * the net difference to what it held before.
  */
-export function getBestFoundedCompany(
-  state: GameState,
-  availableCompanyIds: string[],
-  difficulty?: 'dumb' | 'smart',
-  rng: () => number = Math.random
-): string {
-  if (availableCompanyIds.length === 0) {
-    throw new Error('No available companies to found');
-  }
-
-  const activePlayer = state.players[state.activePlayerIndex];
-  const effectiveDifficulty = difficulty ?? activePlayer?.aiDifficulty ?? 'smart';
-
-  if (effectiveDifficulty === 'dumb') {
-    const idx = Math.min(
-      availableCompanyIds.length - 1,
-      Math.floor(rng() * availableCompanyIds.length)
-    );
-    return availableCompanyIds[idx]!;
-  }
-
-  let bestId = availableCompanyIds[0]!;
-  let bestScore = -Infinity;
-
-  for (const id of availableCompanyIds) {
-    const def = getCompanyDefinition(state.config.companies, id);
-    const comp = state.companies[id];
-    const basePrice = def?.basePrice ?? 300;
-    const availableShares = comp?.availableShares ?? state.config.totalSharesPerCompany;
-
-    const legacySharesHeld = activePlayer?.shares[id] ?? 0;
-
-    // 1. Resurrecting legacy held shares is massively valuable
-    // 2. Lower base price allows cheaper majority acquisition (500 - basePrice)
-    // 3. Ample bank shares ensure availability to buy
-    const score =
-      legacySharesHeld * 2000 +
-      (1000 - basePrice) +
-      availableShares * 10;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestId = id;
-    } else if (score === bestScore && id < bestId) {
-      bestId = id;
-    }
-  }
-
-  return bestId;
-}
-
-/**
- * Evaluates tied candidate companies in a merger and selects the survivor that
- * optimizes the player's stock appreciation and cash bonus payouts.
- */
-export function getBestMergerSurvivor(
-  state: GameState,
-  tiedCompanyIds: string[],
-  difficulty?: 'dumb' | 'smart',
-  rng: () => number = Math.random
-): string {
-  if (tiedCompanyIds.length === 0) {
-    throw new Error('No tied company ids provided');
-  }
-  if (tiedCompanyIds.length === 1) {
-    return tiedCompanyIds[0]!;
-  }
-
-  const activePlayer = state.players[state.activePlayerIndex];
-  if (!activePlayer) {
-    return tiedCompanyIds[0]!;
-  }
-
-  const effectiveDifficulty = difficulty ?? activePlayer.aiDifficulty ?? 'smart';
-
-  if (effectiveDifficulty === 'dumb') {
-    const idx = Math.min(
-      tiedCompanyIds.length - 1,
-      Math.floor(rng() * tiedCompanyIds.length)
-    );
-    return tiedCompanyIds[idx]!;
-  }
-
-  let bestSurvivor = tiedCompanyIds[0]!;
-  let bestScore = -Infinity;
-
-  for (const candidateId of tiedCompanyIds) {
-    const candidateComp = state.companies[candidateId];
-    const defCandidate = getCompanyDefinition(state.config.companies, candidateId);
-    if (!candidateComp || !defCandidate) continue;
-
-    let score = 0;
-    let totalOtherSize = 0;
-
-    for (const otherId of tiedCompanyIds) {
-      if (otherId === candidateId) continue;
-      const otherComp = state.companies[otherId];
-      const defOther = getCompanyDefinition(state.config.companies, otherId);
-      if (!otherComp || !defOther) continue;
-
-      totalOtherSize += otherComp.size;
-      const prePrice = calculateSharePrice(defOther, otherComp.size);
-      const bonuses = calculateMergerBonuses(otherId, prePrice, state.players);
-
-      const myBonus = bonuses[activePlayer.id] ?? 0;
-      const totalOppBonus = state.players.reduce((sum, p) => {
-        if (p.id === activePlayer.id) return sum;
-        return sum + (bonuses[p.id] ?? 0);
-      }, 0);
-
-      const heldDefunct = activePlayer.shares[otherId] ?? 0;
-      score += myBonus * 2 - totalOppBonus * 0.5 + heldDefunct * prePrice;
-    }
-
-    const mySurvivorShares = activePlayer.shares[candidateId] ?? 0;
-    const appreciation =
-      mySurvivorShares * defCandidate.priceDelta * (totalOtherSize + 1);
-    score += appreciation;
-
-    if (score > bestScore) {
-      bestScore = score;
-      bestSurvivor = candidateId;
-    } else if (score === bestScore && candidateId < bestSurvivor) {
-      bestSurvivor = candidateId;
-    }
-  }
-
-  return bestSurvivor;
-}
-
-/**
- * Determines optimal stock purchases up to turn limits:
- * - Prioritizes establishing or defending majority holdings.
- * - Targets undervalued companies with high growth potential while preserving liquidity.
- */
-export function getBestSharePurchases(
+export function getBestShareTrades(
   state: GameState,
   playerIndex: number,
-  difficulty?: 'dumb' | 'smart',
+  difficulty: Difficulty = state.players[playerIndex]?.aiDifficulty ?? 'smart',
   rng: () => number = Math.random
-): { companyId: string; count: number }[] {
-  const player = state.players[playerIndex];
-  if (!player || player.cash <= 0) {
-    return [];
+): ShareTrades {
+  const view = createView(state, playerIndex);
+  const { price, limit } = view;
+  const player = state.players[playerIndex]!;
+  const tiles = player.hand.filter((t) => !t.isBlank && !t.blocked);
+  const weight = shareWeights(view, tiles, difficulty, rng);
+  const before = view.shares[playerIndex]!;
+  const active = companyNumbers(view).filter((c) => price[c]! > 0);
+
+  let cash = player.cash;
+  const shares = view.ids.map(() => 0);
+  const most = view.ids.map(() => 0);
+  for (const c of active) {
+    const own = before[c]!;
+    most[c] = Math.max(own, own + limit - view.held[c]!);
+    const allowance = getPurchaseAllowance(state, view.ids[c]!);
+    most[c] = Math.max(0, Math.min(most[c]!, allowance + own));
+    cash += own * price[c]!;
   }
 
-  const remainingAllowed =
-    state.config.maxSharesPerPurchase - state.turnPurchasedSharesCount;
-  if (remainingAllowed <= 0) {
-    return [];
-  }
+  const buy = (c: number, wanted: number): void => {
+    const count = Math.max(0, Math.min(wanted, most[c]! - shares[c]!));
+    shares[c]! += count;
+    cash -= count * price[c]!;
+  };
 
-  const activeCompanies = Object.values(state.companies).filter(
-    (c) => c.isActive && c.availableShares > 0
-  );
-  if (activeCompanies.length === 0) {
-    return [];
-  }
-
-  const effectiveDifficulty = difficulty ?? player.aiDifficulty ?? 'smart';
-
-  if (effectiveDifficulty === 'dumb') {
-    let remainingCash = player.cash;
-    const simulatedAvailable: Record<CompanyId, number> = {};
-    for (const c of activeCompanies) {
-      simulatedAvailable[c.id] = c.availableShares;
-    }
-
-    const purchaseMap: Record<CompanyId, number> = {};
-    let totalPurchased = 0;
-
-    while (totalPurchased < remainingAllowed) {
-      const affordable = activeCompanies.filter((c) => {
-        const avail = simulatedAvailable[c.id] ?? 0;
-        if (avail <= 0) return false;
-        const def = getCompanyDefinition(state.config.companies, c.id);
-        if (!def) return false;
-        const price = calculateSharePrice(def, c.size);
-        return price <= remainingCash;
-      });
-
-      if (affordable.length === 0) {
-        break;
-      }
-
-      const selectedIndex = Math.min(
-        affordable.length - 1,
-        Math.floor(rng() * affordable.length)
-      );
-      const chosenComp = affordable[selectedIndex]!;
-      const chosenDef = getCompanyDefinition(state.config.companies, chosenComp.id)!;
-      const price = calculateSharePrice(chosenDef, chosenComp.size);
-
-      purchaseMap[chosenComp.id] = (purchaseMap[chosenComp.id] ?? 0) + 1;
-      simulatedAvailable[chosenComp.id]!--;
-      remainingCash -= price;
-      totalPurchased++;
-    }
-
-    const purchases: SharePurchase[] = Object.entries(purchaseMap).map(
-      ([companyId, count]) => ({ companyId, count })
-    );
-
-    const validation = validateSharePurchases(
-      player,
-      state.companies,
-      state.config.companies,
-      purchases,
-      remainingAllowed
-    );
-
-    return validation.valid ? purchases : [];
-  }
-
-  let remainingCash = player.cash;
-  const simulatedAvailable: Record<CompanyId, number> = {};
-  const simulatedMyShares: Record<CompanyId, number> = { ...player.shares };
-
-  for (const c of activeCompanies) {
-    simulatedAvailable[c.id] = c.availableShares;
-  }
-
-  const purchaseMap: Record<CompanyId, number> = {};
-  let totalPurchased = 0;
-
-  while (totalPurchased < remainingAllowed) {
-    let bestCompId: CompanyId | null = null;
-    let bestScore = -Infinity;
-
-    for (const c of activeCompanies) {
-      const avail = simulatedAvailable[c.id] ?? 0;
-      if (avail <= 0) continue;
-
-      const def = getCompanyDefinition(state.config.companies, c.id);
-      if (!def) continue;
-
-      const price = calculateSharePrice(def, c.size);
-      if (price > remainingCash) continue;
-
-      const myShares = simulatedMyShares[c.id] ?? 0;
-      const maxOppShares = state.players.reduce((max, p, idx) => {
-        if (idx === playerIndex) return max;
-        const shares = p.shares[c.id] ?? 0;
-        return shares > max ? shares : max;
-      }, 0);
-
-      let score = 0;
-
-      // 1. Majority / minority race
-      if (myShares < maxOppShares) {
-        if (myShares + 1 >= maxOppShares) {
-          score += 1500; // Contesting majority
-        } else {
-          score += 800; // Catching up for minority
+  // 1008:a009: with a chit at hand that extends a company, go for a large share at once
+  const canExtend = tiles.some((tile) => joinedCompany(view, tile) !== SINGLE);
+  for (let round = 0; round < 3; round++) {
+    for (const c of [...active].reverse()) {
+      let wanted = Math.trunc((weight[c]! * cash) / price[c]!);
+      if (canExtend) {
+        if (wanted < limit * 0.6 && cash - ((price[c]! * 3) / 5) * limit > 0) {
+          wanted = Math.floor((limit * 3) / 5);
         }
-      } else if (myShares === maxOppShares) {
-        score += 1400; // Taking outright lead
-      } else {
-        const leadMargin = myShares - maxOppShares;
-        if (leadMargin < 3) {
-          score += 900; // Defending slender lead
-        } else {
-          score += 250; // Lead already secure
+        if (wanted < (limit * 2) / 3 && cash - ((price[c]! * 2) / 3) * limit > 0) {
+          wanted = Math.floor((limit * 2) / 3);
         }
       }
-
-      // 2. Growth potential
-      if (!c.isSafe) {
-        score += 400;
-      } else {
-        score += 150;
-      }
-
-      // 3. Cheaper entry cost
-      score += (1000 - price) / 10;
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestCompId = c.id;
-      }
+      buy(c, wanted);
     }
-
-    if (!bestCompId) {
-      break;
-    }
-
-    const def = getCompanyDefinition(state.config.companies, bestCompId)!;
-    const price = calculateSharePrice(def, state.companies[bestCompId]!.size);
-
-    purchaseMap[bestCompId] = (purchaseMap[bestCompId] ?? 0) + 1;
-    simulatedAvailable[bestCompId]!--;
-    simulatedMyShares[bestCompId] = (simulatedMyShares[bestCompId] ?? 0) + 1;
-    remainingCash -= price;
-    totalPurchased++;
+    if (cash < 200) break;
   }
+  for (const c of active) buy(c, Math.trunc(cash / price[c]!));
 
-  const purchases: SharePurchase[] = Object.entries(purchaseMap).map(
-    ([companyId, count]) => ({ companyId, count })
-  );
-
-  const validation = validateSharePurchases(
-    player,
-    state.companies,
-    state.config.companies,
-    purchases,
-    remainingAllowed
-  );
-
-  return validation.valid ? purchases : [];
+  const trades: ShareTrades = { sales: [], purchases: [] };
+  for (const c of active) {
+    const companyId = view.ids[c]!;
+    const change = shares[c]! - before[c]!;
+    if (change < 0) trades.sales.push({ companyId, count: -change });
+    if (change > 0) trades.purchases.push({ companyId, count: change });
+  }
+  return trades;
 }
 
+// ---------------------------------------------------------------------------
+// Mergers
+// ---------------------------------------------------------------------------
+
 /**
- * Calculates optimal share disposition choices for a shareholder during merger resolution:
- * - Executes 2-for-1 trades when survivor share price >= 2 * defunct share price.
- * - Sells shares when trade is disadvantageous or survivor bank stock is exhausted.
- * - Sells any leftover odd share for immediate liquidity.
+ * 1048:0b6b: a computer trades all its shares if half the survivor's price is more than
+ * 80% of the defunct price, and sells them all otherwise. It never keeps any.
  */
 export function getBestMergerDisposition(
   state: GameState,
   playerIndex: number,
-  defunctCompanyId: string,
-  difficulty?: 'dumb' | 'smart',
-  rng: () => number = Math.random
+  defunctCompanyId: CompanyId
 ): ShareDispositionChoices {
-  const player = state.players[playerIndex];
-  if (!player) {
-    return { sell: 0, trade: 0, hold: 0 };
+  const held = state.players[playerIndex]?.shares[defunctCompanyId] ?? 0;
+  const pending = state.pendingMerger;
+  const survivorPrice = pending?.preMergerPrices[pending.survivingCompanyId ?? ''] ?? 0;
+  const defunctPrice = pending?.preMergerPrices[defunctCompanyId] ?? 0;
+  return survivorPrice / 2 > defunctPrice * 0.8
+    ? { sell: 0, trade: held, hold: 0 }
+    : { sell: held, trade: 0, hold: 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Whole turns and games
+// ---------------------------------------------------------------------------
+
+function currentShareholder(state: GameState): number {
+  const pending = state.pendingMerger!;
+  const id = pending.shareholderQueue[pending.currentShareholderIndex];
+  return state.players.findIndex((p) => p.id === id);
+}
+
+function placeOrDiscard(state: GameState, difficulty: Difficulty | undefined, rng: () => number): GameState {
+  const me = state.activePlayerIndex;
+  const { place, discard, hand } = decideTile(state, me, difficulty, rng);
+  const aged: GameState = {
+    ...state,
+    players: state.players.map((p, i): PlayerState => (i === me ? { ...p, hand } : p)),
+  };
+  if (place) return gameReducer(aged, { type: 'PLACE_TILE', coord: { row: place.row, col: place.col } });
+  if (discard) {
+    return gameReducer(aged, { type: 'DISCARD_DEAD_TILE', coord: { row: discard.row, col: discard.col } });
   }
-
-  const heldShares = player.shares[defunctCompanyId] ?? 0;
-  if (heldShares <= 0) {
-    return { sell: 0, trade: 0, hold: 0 };
-  }
-
-  const effectiveDifficulty = difficulty ?? player.aiDifficulty ?? 'smart';
-
-  const survivorId = state.pendingMerger?.survivingCompanyId;
-  if (!survivorId) {
-    return { sell: heldShares, trade: 0, hold: 0 };
-  }
-
-  const survivorComp = state.companies[survivorId];
-  const defSurvivor = getCompanyDefinition(state.config.companies, survivorId);
-  const defDefunct = getCompanyDefinition(state.config.companies, defunctCompanyId);
-
-  const defunctPrice =
-    state.pendingMerger?.preMergerPrices[defunctCompanyId] ??
-    (defDefunct
-      ? calculateSharePrice(defDefunct, state.companies[defunctCompanyId]?.size ?? 0)
-      : 0);
-
-  const survivorPrice =
-    state.pendingMerger?.preMergerPrices[survivorId] ??
-    (defSurvivor && survivorComp
-      ? calculateSharePrice(defSurvivor, survivorComp.size)
-      : 0);
-
-  const availableSurvivorShares = survivorComp?.availableShares ?? 0;
-  const maxPossibleTradePairs = Math.min(
-    Math.floor(heldShares / 2),
-    availableSurvivorShares
-  );
-
-  if (effectiveDifficulty === 'smart') {
-    // 2-for-1 trade is favorable if 1 survivor share >= 2 defunct shares
-    if (maxPossibleTradePairs > 0 && survivorPrice >= 2 * defunctPrice) {
-      const tradeShares = maxPossibleTradePairs * 2;
-      const remainingShares = heldShares - tradeShares;
-      return {
-        sell: remainingShares,
-        trade: tradeShares,
-        hold: 0,
-      };
-    }
-
-    // Otherwise, liquidate all held shares into cash
-    return {
-      sell: heldShares,
-      trade: 0,
-      hold: 0,
-    };
-  }
-
-  // Dumb AI: Can choose suboptimal hold/sell/trade decisions or random choices.
-  const roll = rng();
-  if (roll < 0.33) {
-    // Suboptimally hold all shares
-    return {
-      sell: 0,
-      trade: 0,
-      hold: heldShares,
-    };
-  } else if (roll < 0.66) {
-    // Liquidate all shares into cash (even if trade was 2-for-1 profitable)
-    return {
-      sell: heldShares,
-      trade: 0,
-      hold: 0,
-    };
-  } else {
-    // Trade as many as possible (even if trade was unfavorable)
-    const tradeShares = maxPossibleTradePairs * 2;
-    const remaining = heldShares - tradeShares;
-    return {
-      sell: 0,
-      trade: tradeShares,
-      hold: remaining,
-    };
-  }
+  return gameReducer(aged, { type: 'END_TURN' });
 }
 
 /**
- * Simulates one complete turn for the active AI player, executing all intermediate
- * actions (tile placement, founding choices, merger survivor selection, share disposition,
- * stock purchasing, and turn ending) until the turn completes or the game ends.
+ * Plays the active player's turn to its end. If a merger needs a decision from a human
+ * shareholder, it stops in phase 'dispose_merger_shares'; call it again afterwards.
  */
 export function simulateAiTurn(
   state: GameState,
-  difficulty?: 'dumb' | 'smart'
+  difficulty?: Difficulty,
+  rng: () => number = Math.random
 ): GameState {
-  if (state.phase === 'game_over') {
-    return state;
-  }
-
-  const startingActiveIndex = state.activePlayerIndex;
-  let currentState = state;
-  let safetyStepCount = 0;
-  const MAX_TURN_STEPS = 500;
+  const { activePlayerIndex: me, turnNumber } = state;
 
   while (
-    currentState.phase !== 'game_over' &&
-    currentState.activePlayerIndex === startingActiveIndex &&
-    safetyStepCount < MAX_TURN_STEPS
+    state.phase !== 'game_over' &&
+    state.activePlayerIndex === me &&
+    state.turnNumber === turnNumber
   ) {
-    safetyStepCount++;
-    const activePlayer = currentState.players[currentState.activePlayerIndex];
-    const currentDifficulty = difficulty ?? activePlayer?.aiDifficulty ?? 'smart';
-
-    switch (currentState.phase) {
-      case 'place_tile': {
-        if (!activePlayer) {
-          throw new Error(`Player not found at index ${currentState.activePlayerIndex}`);
-        }
-
-        // 1. Discard any dead tiles in hand first
-        const deadTile = activePlayer.hand.find((t) =>
-          isTileDead(
-            currentState.board,
-            t,
-            currentState.companies,
-            currentState.config.safeThreshold
-          )
-        );
-
-        if (deadTile) {
-          currentState = gameReducer(currentState, {
-            type: 'DISCARD_DEAD_TILE',
-            coord: deadTile,
-          });
-          break;
-        }
-
-        // 2. Select best legal playable tile
-        const bestMove = getBestTileMove(
-          currentState,
-          currentState.activePlayerIndex,
-          currentDifficulty
-        );
-        if (bestMove) {
-          currentState = gameReducer(currentState, {
-            type: 'PLACE_TILE',
-            coord: bestMove,
-          });
-          break;
-        }
-
-        // 2b. If active AI holds a wildcard blank piece, find the highest utility legal target
-        const blankTileInHand = activePlayer.hand.find((t) => t.isBlank);
-        if (blankTileInHand) {
-          let bestTarget: TileCoord | null = null;
-          let bestTargetScore = -Infinity;
-          for (let r = 0; r < currentState.config.boardRows; r++) {
-            for (let c = 0; c < currentState.config.boardCols; c++) {
-              const target: TileCoord = { row: r, col: c };
-              if (isTileLegalToPlay(target, currentState.board, currentState.companies, currentState.config)) {
-                const baseScore = evaluateTileMoveUtility(currentState, activePlayer, target);
-                const score = currentDifficulty === 'dumb'
-                  ? baseScore + Math.random() * 10000
-                  : baseScore;
-                if (score > bestTargetScore) {
-                  bestTargetScore = score;
-                  bestTarget = target;
-                }
-              }
-            }
-          }
-          if (bestTarget) {
-            currentState = gameReducer(currentState, {
-              type: 'PLACE_BLANK_TILE',
-              blankTileCoord: blankTileInHand,
-              targetCoord: bestTarget,
-            });
-            break;
-          }
-        }
-
-        // 3. No playable tiles and no dead tiles
-        if (isGameOver(currentState)) {
-          const liquidation = liquidateGame(currentState);
-          return {
-            ...currentState,
-            players: liquidation.players,
-            phase: 'game_over',
-            winnerPlayerId: liquidation.winnerPlayerId,
-          };
-        }
-
-        // Advance to share purchase phase
-        currentState = {
-          ...currentState,
-          phase: 'buy_shares',
-        };
+    switch (state.phase) {
+      case 'place_tile':
+        state = placeOrDiscard(state, difficulty, rng);
         break;
-      }
 
-      case 'choose_founding_company': {
-        const available = currentState.pendingFounding?.availableCompanyIds ?? [];
-        const companyId = getBestFoundedCompany(
-          currentState,
-          available,
-          currentDifficulty
-        );
-        currentState = gameReducer(currentState, {
+      case 'choose_founding_company':
+        state = gameReducer(state, {
           type: 'CHOOSE_FOUNDED_COMPANY',
-          companyId,
+          companyId: getBestFoundedCompany(state, state.pendingFounding!.availableCompanyIds),
         });
         break;
-      }
-
-      case 'choose_merger_survivor': {
-        const participating =
-          currentState.pendingMerger?.participatingCompanyIds ?? [];
-        const survivorCheck = determineSurvivingCompany(
-          participating,
-          currentState.companies
-        );
-
-        const validSurvivorIds = survivorCheck.hasTie
-          ? survivorCheck.tiedCompanyIds
-          : survivorCheck.survivorId
-            ? [survivorCheck.survivorId]
-            : participating;
-
-        const survivorCompanyId = getBestMergerSurvivor(
-          currentState,
-          validSurvivorIds,
-          currentDifficulty
-        );
-        currentState = gameReducer(currentState, {
-          type: 'CHOOSE_MERGER_SURVIVOR',
-          survivorCompanyId,
-        });
-        break;
-      }
 
       case 'dispose_merger_shares': {
-        const pm = currentState.pendingMerger;
-        if (!pm || !pm.currentDefunctCompanyId) {
-          throw new Error('Corrupt merger state during share disposition');
-        }
-
-        const shareholderId = pm.shareholderQueue[pm.currentShareholderIndex];
-        const shareholderIndex = currentState.players.findIndex(
-          (p) => p.id === shareholderId
-        );
-        if (shareholderIndex === -1) {
-          throw new Error(`Shareholder ${shareholderId} not found`);
-        }
-
-        const shareholder = currentState.players[shareholderIndex];
-        const shareholderDifficulty =
-          difficulty ?? shareholder?.aiDifficulty ?? 'smart';
-
-        const choices = getBestMergerDisposition(
-          currentState,
-          shareholderIndex,
-          pm.currentDefunctCompanyId,
-          shareholderDifficulty
-        );
-
-        currentState = gameReducer(currentState, {
+        const shareholder = currentShareholder(state);
+        if (!state.players[shareholder]!.isAi) return state;
+        state = gameReducer(state, {
           type: 'DISPOSE_MERGER_SHARES',
-          choices,
+          choices: getBestMergerDisposition(
+            state,
+            shareholder,
+            state.pendingMerger!.currentDefunctCompanyId!
+          ),
         });
         break;
       }
 
       case 'buy_shares': {
-        const purchases = getBestSharePurchases(
-          currentState,
-          currentState.activePlayerIndex,
-          currentDifficulty
-        );
-        if (purchases.length > 0) {
-          currentState = gameReducer(currentState, {
-            type: 'BUY_SHARES',
-            purchases,
-          });
-        }
-
-        currentState = gameReducer(currentState, { type: 'END_TURN' });
+        const { sales, purchases } = getBestShareTrades(state, me, difficulty, rng);
+        if (sales.length > 0) state = gameReducer(state, { type: 'SELL_SHARES', sales });
+        if (purchases.length > 0) state = gameReducer(state, { type: 'BUY_SHARES', purchases });
+        state = gameReducer(state, { type: 'END_TURN' });
         break;
       }
 
       default:
-        throw new Error(`Unhandled turn phase in AI turn: ${currentState.phase}`);
+        throw new Error(`Unhandled turn phase in AI turn: ${state.phase}`);
     }
   }
-
-  if (safetyStepCount >= MAX_TURN_STEPS) {
-    throw new Error(
-      `simulateAiTurn exceeded ${MAX_TURN_STEPS} steps in phase '${currentState.phase}'`
-    );
-  }
-
-  return currentState;
+  return state;
 }
 
-/**
- * Simulates a complete multi-player bot game from initialization to game over.
- * Executes turns deterministically without deadlocks or unhandled exceptions.
- */
+/** Plays a game between computer players only. */
 export function playFullGameAi(
   config: GameConfig,
   playerCount: number,
   seed?: number,
   maxTurns: number = 1000,
-  defaultDifficulty: 'dumb' | 'smart' = 'smart'
+  defaultDifficulty: Difficulty = 'smart'
 ): GameState {
   const players = Array.from({ length: playerCount }, (_, i) => ({
     id: `p${i + 1}`,
@@ -909,24 +638,10 @@ export function playFullGameAi(
     isAi: true,
     aiDifficulty: defaultDifficulty,
   }));
-
+  const rng = seed !== undefined ? createRng(seed + 1) : Math.random;
   let state = createInitialGameState(config, players, seed);
-  let turns = 0;
-
-  while (state.phase !== 'game_over' && turns < maxTurns) {
-    state = simulateAiTurn(state);
-    turns++;
+  for (let turn = 0; state.phase !== 'game_over' && turn < maxTurns; turn++) {
+    state = simulateAiTurn(state, undefined, rng);
   }
-
-  if (state.phase !== 'game_over' && isGameOver(state)) {
-    const liquidation = liquidateGame(state);
-    return {
-      ...state,
-      players: liquidation.players,
-      phase: 'game_over',
-      winnerPlayerId: liquidation.winnerPlayerId,
-    };
-  }
-
   return state;
 }
