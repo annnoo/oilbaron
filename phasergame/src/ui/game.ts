@@ -650,7 +650,7 @@ export class GameScreen {
           h('div', { class: 'co-p' }, h('strong', { data: { n: String(price(s, d.id)), k: `p-${d.id}` } }, rate(price(s, d.id))), h('small', { class: own ? 'mine' : '' }, own ? `you: ${short(own)}` : 'you: 0'))));
     });
     this.right.replaceChildren(
-      h('div', { class: 'mk-h' }, h('h3', null, 'Share market'), can ? button('Sell all', () => this.sellAll(), { small: true, id: 'b-sellall', title: 'Sell every share you own' }) : h('span', null, 'Opens after your chit')),
+      h('div', { class: 'mk-h' }, h('h3', null, 'Share market'), can && !activeCompanies(s).length ? h('span', null, 'No companies yet') : can ? button('Sell all', () => this.sellAll(), { small: true, id: 'b-sellall', disabled: !activeCompanies(s).some((d) => (viewer.shares[d.id] ?? 0) > 0), title: 'Sell every share you own' }) : h('span', null, 'Opens after your chit')),
       h('ul', null, rows),
     );
     this.right.classList.toggle('active', can);
