@@ -1,8 +1,9 @@
-import { DEFAULT_CONFIG } from './config';
+import { HIGH_TIER_DIVIDEND_DELTA } from './config';
 import type {
   CompanyDefinition,
   CompanyId,
   CompanyState,
+  GameState,
   PlayerState,
   SharePurchase,
   ShareSale,
@@ -62,25 +63,16 @@ export function getCompanyDefinition(
   return (definitions as Record<CompanyId, CompanyDefinition>)[companyId];
 }
 
+/** Squares beyond this count no longer raise price or dividend (1008:4c3f). */
+export const MAX_PRICED_SIZE = 45;
+
 /**
- * Calculates the market price per share of a company given its definition and board size.
- *
- * Price curve:
- * - Inactive or unformed companies (size < 2) have a share price of $0.
- * - Active companies (size >= 2) start at basePrice and gain priceDelta for each tile
- *   above size 2, capped at size 41 (basePrice + 39 * priceDelta).
- *
- * Formula: P(S) = basePrice + min(max(0, S - 2), 39) * priceDelta
+ * Share price of a company (1008:4c3f): base price at two squares plus a fixed amount per
+ * further square, up to 45 squares. Inactive companies are worth 0.
  */
-export function calculateSharePrice(
-  definition: CompanyDefinition,
-  size: number
-): number {
-  if (size < 2) {
-    return 0;
-  }
-  const deltaSteps = Math.min(Math.max(0, size - 2), 39);
-  return definition.basePrice + deltaSteps * definition.priceDelta;
+export function calculateSharePrice(definition: CompanyDefinition, size: number): number {
+  if (size < 2) return 0;
+  return definition.basePrice + (Math.min(size, MAX_PRICED_SIZE) - 2) * definition.priceDelta;
 }
 
 /**
@@ -110,15 +102,23 @@ export function calculateNetWorth(
   return netWorth;
 }
 
+/** Per-company purchase allowance: one number for all, or one per company. */
+export type PurchaseAllowance = number | Partial<Record<CompanyId, number>>;
+
+function allowanceFor(allowance: PurchaseAllowance, companyId: CompanyId): number {
+  return typeof allowance === 'number' ? allowance : (allowance[companyId] ?? Infinity);
+}
+
 /**
- * Validates whether a player can legally execute the requested share purchases.
+ * Validates share purchases against cash, share limit and, with the Purchase Limit option,
+ * what may still be bought of each company this turn (1008:422f).
  */
 export function validateSharePurchases(
   player: PlayerState,
   companyStates: Record<CompanyId, CompanyState> | Partial<Record<CompanyId, CompanyState>>,
   definitions: CompanyDefinitionsInput,
   purchases: readonly SharePurchase[],
-  maxSharesPerPurchase: number = DEFAULT_CONFIG.maxSharesPerPurchase
+  allowance: PurchaseAllowance = Infinity
 ): SharePurchaseValidation {
   const aggregatedCounts = new Map<CompanyId, number>();
 
@@ -136,20 +136,6 @@ export function validateSharePurchases(
       p.companyId,
       (aggregatedCounts.get(p.companyId) ?? 0) + p.count
     );
-  }
-
-  let totalShares = 0;
-  for (const count of aggregatedCounts.values()) {
-    totalShares += count;
-  }
-
-  if (totalShares > maxSharesPerPurchase) {
-    return {
-      valid: false,
-      reason: `Requested share purchases (${totalShares}) exceed maximum allowed per purchase (${maxSharesPerPurchase})`,
-      totalCost: 0,
-      aggregatedCounts,
-    };
   }
 
   let totalCost = 0;
@@ -184,8 +170,16 @@ export function validateSharePurchases(
       };
     }
 
-    const sharePrice = calculateSharePrice(def, company.size);
-    totalCost += count * sharePrice;
+    if (count > allowanceFor(allowance, companyId)) {
+      return {
+        valid: false,
+        reason: `Purchase limit for ${companyId} allows only ${allowanceFor(allowance, companyId)} more shares this turn (requested ${count})`,
+        totalCost: 0,
+        aggregatedCounts,
+      };
+    }
+
+    totalCost += count * calculateSharePrice(def, company.size);
   }
 
   if (player.cash < totalCost) {
@@ -212,14 +206,14 @@ export function canBuyShares(
   companyStates: Record<CompanyId, CompanyState> | Partial<Record<CompanyId, CompanyState>>,
   definitions: CompanyDefinitionsInput,
   purchases: readonly SharePurchase[],
-  maxSharesPerPurchase: number = DEFAULT_CONFIG.maxSharesPerPurchase
+  allowance: PurchaseAllowance = Infinity
 ): boolean {
   return validateSharePurchases(
     player,
     companyStates,
     definitions,
     purchases,
-    maxSharesPerPurchase
+    allowance
   ).valid;
 }
 
@@ -234,14 +228,14 @@ export function buyShares(
   companyStates: Record<CompanyId, CompanyState> | Partial<Record<CompanyId, CompanyState>>,
   definitions: CompanyDefinitionsInput,
   purchases: readonly SharePurchase[],
-  maxSharesPerPurchase: number = DEFAULT_CONFIG.maxSharesPerPurchase
+  allowance: PurchaseAllowance = Infinity
 ): BuySharesResult {
   const validation = validateSharePurchases(
     player,
     companyStates,
     definitions,
     purchases,
-    maxSharesPerPurchase
+    allowance
   );
 
   if (!validation.valid) {
@@ -297,10 +291,10 @@ export function validateShareSales(
   const aggregatedCounts = new Map<CompanyId, number>();
 
   for (const s of sales) {
-    if (typeof s.count !== 'number' || isNaN(s.count) || s.count < 0) {
+    if (!Number.isInteger(s.count) || s.count < 0) {
       return {
         valid: false,
-        reason: 'Share sale count must be a non-negative number',
+        reason: 'Share sale count must be a non-negative whole number',
         totalRevenue: 0,
         aggregatedCounts: new Map(),
       };
@@ -426,18 +420,19 @@ export function sellAllShares(
 }
 
 /**
- * Calculates the dividend per share for an active company.
+ * Dividend per share and turn (1008:4c3f). Not rounded: the original keeps fractions of a
+ * cent and only rounds for display.
  */
-export function calculateCompanyDividend(
-  definition: CompanyDefinition,
-  size: number
-): number {
+export function calculateCompanyDividend(definition: CompanyDefinition, size: number): number {
   if (size < 2) return 0;
-  const price = calculateSharePrice(definition, size);
-  const yieldRate =
-    definition.dividendYield ??
-    (definition.tier === 'high' ? 0.125 : definition.tier === 'mid' ? 0.10 : 0.067);
-  return Math.round(price * yieldRate);
+  const squares = Math.min(size, MAX_PRICED_SIZE);
+  if (definition.dividendBase !== undefined) {
+    return definition.dividendBase + (squares - 3) * (definition.dividendDelta ?? 0);
+  }
+  if (definition.tier === 'high') {
+    return (definition.basePrice + (squares - 2) * HIGH_TIER_DIVIDEND_DELTA) * (definition.dividendYield ?? 0.0375);
+  }
+  return calculateSharePrice(definition, size) * (definition.dividendYield ?? 0.01);
 }
 
 /**
@@ -469,4 +464,36 @@ export function calculatePlayerDividends(
   }
 
   return { totalDividend, breakdown };
+}
+
+/** Shares of a company held by all players together, including kept shares. */
+export function countHeldShares(players: readonly PlayerState[], companyId: CompanyId): number {
+  return players.reduce((sum, p) => sum + (p.shares[companyId] ?? 0), 0);
+}
+
+/**
+ * What the active player may still buy of a company this turn under the Purchase Limit
+ * option; Infinity when it is off. Selling gives allowance back (1008:422f).
+ */
+export function getPurchaseAllowance(state: GameState, companyId: CompanyId): number {
+  if (!state.config.purchaseLimit) return Infinity;
+  return Math.max(
+    0,
+    state.config.maxSharesPerPurchase -
+      (state.turnPurchasedShares?.[companyId] ?? 0) +
+      (state.turnSoldShares[companyId] ?? 0)
+  );
+}
+
+/** The most shares the active player can buy of one company right now (1008:422f). */
+export function getMaxPurchase(state: GameState, companyId: CompanyId): number {
+  const company = state.companies[companyId];
+  const definition = getCompanyDefinition(state.config.companies, companyId);
+  if (!company?.isActive || !definition) return 0;
+  const price = calculateSharePrice(definition, company.size);
+  const player = state.players[state.activePlayerIndex]!;
+  return Math.max(
+    0,
+    Math.min(Math.trunc(player.cash / price), company.availableShares, getPurchaseAllowance(state, companyId))
+  );
 }

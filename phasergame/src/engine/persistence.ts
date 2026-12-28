@@ -17,6 +17,9 @@ export interface SerializedEnvelope {
   state: GameState;
 }
 
+/** Version 2: rules of the original game. Version 1 saves hold positions of other rules. */
+export const SAVE_FORMAT_VERSION = 2;
+
 const VALID_PHASES: TurnPhase[] = [
   'place_tile',
   'choose_founding_company',
@@ -72,6 +75,10 @@ export function validateGameState(candidate: unknown): asserts candidate is Game
   }
   if (!state.config.ruleset || typeof state.config.boardRows !== 'number' || typeof state.config.boardCols !== 'number') {
     throw new Error('Invalid game state: "config" missing required ruleset or dimensions');
+  }
+
+  if (state.config.ruleset !== 'oilbaron_classic') {
+    throw new Error(`Invalid game state: "config" has unknown ruleset "${String(state.config.ruleset)}"`);
   }
 
   // 2. Board validation
@@ -134,6 +141,11 @@ export function validateGameState(candidate: unknown): asserts candidate is Game
     );
   }
 
+  // Without these counters the turn limits and the end of the game would be wrong
+  if (!Number.isInteger(state.turnNumber) || !Number.isInteger(state.emptyPoolTurns)) {
+    throw new Error('Invalid game state: missing "turnNumber" or "emptyPoolTurns" (save from an older version?)');
+  }
+
   // 8. History validation
   if (!Array.isArray(state.history)) {
     throw new Error('Invalid game state: "history" must be an array');
@@ -147,7 +159,7 @@ export function serializeGameState(state: GameState): string {
   validateGameState(state);
 
   const envelope: SerializedEnvelope = {
-    version: 1,
+    version: SAVE_FORMAT_VERSION,
     savedAt: new Date().toISOString(),
     players: state.players.map((p) => p.name),
     state,
@@ -179,7 +191,11 @@ export function deserializeGameState(json: string): GameState {
   // Support envelope unwrapping
   let candidateState: unknown = parsed;
   if ('state' in parsed && (parsed as Record<string, unknown>).state) {
-    candidateState = (parsed as Record<string, unknown>).state;
+    const { version, state } = parsed as Record<string, unknown>;
+    if (version !== SAVE_FORMAT_VERSION) {
+      throw new Error(`Invalid game state: save format ${String(version)} is not supported (expected ${SAVE_FORMAT_VERSION})`);
+    }
+    candidateState = state;
   }
 
   validateGameState(candidateState);
@@ -202,7 +218,7 @@ export function saveToLocalStorage(state: GameState, slot: string = DEFAULT_SAVE
     const dateStr = new Date().toISOString();
 
     const payload = {
-      version: 1,
+      version: SAVE_FORMAT_VERSION,
       slot: slotName,
       date: dateStr,
       players: state.players.map((p) => p.name),

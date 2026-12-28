@@ -15,14 +15,16 @@ export interface CompanyDefinition {
   id: CompanyId;
   name: string;
   tier: CompanyTier;
-  basePrice: number;     // e.g. $200 (low), $300 (mid), $400 (high)
-  priceDelta: number;    // e.g. $100 per size tier
+  basePrice: number;     // Share price at two squares: $40 (high), $20 (mid), $7.50 (low)
+  priceDelta: number;    // Added per further square: $2 (high), $3 (mid), $3.148148 (low)
   color: string;
   letter?: string;
   icon?: string;
   shortName?: string;
   isDormant?: boolean;
-  dividendYield?: number; // e.g. 0.125 (high), 0.10 (mid), 0.067 (low)
+  dividendYield?: number; // 0.0375 (high), 0.01 (mid and low)
+  dividendBase?: number;  // Only with Random Dividends: dividend per share at three squares
+  dividendDelta?: number; // Only with Random Dividends: added per further square
 }
 
 export interface CompanyState {
@@ -32,14 +34,21 @@ export interface CompanyState {
   color: string;
   size: number;          // Number of connected tiles on the board
   isActive: boolean;     // True if currently founded on the board
-  isSafe: boolean;       // True if size >= safeThreshold (cannot be merged out)
-  availableShares: number; // Remaining shares in the bank (starts at totalShares)
+  isSafe: boolean;       // Always false: the original has no safe companies. Kept for the UI.
+  availableShares: number; // Share limit minus all shares held by players, never below 0
 }
 
 export interface TileCoord {
   row: number; // 0..rows-1
   col: number; // 0..cols-1
   isBlank?: boolean;
+}
+
+/** A chit in a player's hand. `slot` is its fixed place in the rack. */
+export interface HandTile extends TileCoord {
+  slot?: number;
+  age?: number;      // Turns the owner has started with this chit (used by computer players)
+  blocked?: boolean; // Cannot be placed this turn: would found a ninth company
 }
 
 export type CellState =
@@ -54,7 +63,7 @@ export interface PlayerState {
   isAi: boolean;
   cash: number;
   shares: Record<CompanyId, number>;
-  hand: TileCoord[];
+  hand: HandTile[];
   color?: string;
   aiDifficulty?: 'dumb' | 'smart';
 }
@@ -92,6 +101,22 @@ export interface PendingMergerState {
   shareholderQueue: string[]; // Player IDs with shares in currentDefunctCompanyId
   currentShareholderIndex: number;
   preMergerPrices: Record<CompanyId, number>;
+  bonuses?: Record<string, number>; // Bonus paid per player ID for currentDefunctCompanyId
+}
+
+/** What the original shows in its "Merger Statistics" dialog. */
+export interface MergerReport {
+  defunctCompanyId: CompanyId;
+  survivingCompanyId: CompanyId;
+  defunctPrice: number;
+  survivorPrice: number;
+  players: { playerId: string; shares: number; bonus: number }[];
+}
+
+export interface FinalStanding {
+  playerId: string;
+  rank: number; // Players with equal wealth share a rank
+  wealth: number;
 }
 
 export interface SharePurchase {
@@ -125,36 +150,36 @@ export type GameAction =
   | { type: 'BUY_SHARES'; purchases: SharePurchase[] }
   | { type: 'SELL_SHARES'; sales: ShareSale[] }
   | { type: 'SELL_ALL_SHARES' }
-  | { type: 'DISCARD_DEAD_TILE'; coord: TileCoord }
+  | { type: 'DISCARD_DEAD_TILE'; coord: TileCoord } // Any chit; takes the place of placing one
+  | { type: 'SET_PLAYER_CONTROL'; playerId: string; control: 'human' | 'computer' }
   | { type: 'END_TURN' };
 
 export interface GameConfig {
-  ruleset: 'oilbaron_classic' | 'modern_balanced';
-  founderBonusShares: number;    // 10 for classic, 1 for modern
-  boardRows: number;             // Default 10
-  boardCols: number;             // Default 12 (120 tiles)
-  handSize: number;              // Default 6
-  safeThreshold: number;         // Default 11 tiles
-  maxSharesPerPurchase: number;  // Default 3 shares per turn
-  totalSharesPerCompany: number; // Default 25 shares
-  startingCash: number;          // Default $6,000
-  companies: CompanyDefinition[];// Data-driven list of company templates
-  majorityBonusMultiplier?: number; // Default 10x
-  minorityBonusMultiplier?: number; // Default 5x
-  payDividends?: boolean;        // Pay dividends at end of turn (1993 Oil Baron feature)
-  hardShareLimits?: boolean;     // Enforce strict share limits during merger trade
-  allowBlanks?: boolean;         // Allow blank wildcard tiles
-  purchaseLimit?: boolean;       // Enable per-turn purchasing limit
-  showDiscard?: boolean;         // Show discarded markers ('X') on grid when tiles are discarded
-  enableEighthCompany?: boolean; // Enable 8th corporation ("Purple Oil Company, Int.")
-  randomSharePrices?: boolean;   // Randomize initial base share prices within classic bounds
-  randomDividends?: boolean;     // Randomize dividend payout yield rates
+  ruleset: 'oilbaron_classic';
+  founderBonusShares: number;    // 10
+  boardRows: number;             // Original "Rows", 12..26, default 12
+  boardCols: number;             // Original "Columns", 12..26, default 15
+  handSize: number;              // Original "Number of Chits", 1..14, default 7
+  safeThreshold: number;         // Unused: the original has no safe companies
+  maxSharesPerPurchase: number;  // Original "Purchase Limit": per company and turn, default 500
+  totalSharesPerCompany: number; // Original "Share Limit", default 1500
+  startingCash: number;          // Default $2,500
+  companies: CompanyDefinition[];// In the original order 1..8; the order matters for ties
+  payDividends?: boolean;        // Paid at the start of a player's turn. Default on
+  hardShareLimits?: boolean;     // Merger trades may not exceed the share limit. Default off
+  allowBlanks?: boolean;         // Blank pieces; off as soon as a computer plays. Default off
+  purchaseLimit?: boolean;       // Apply maxSharesPerPurchase. Default off
+  showDiscard?: boolean;         // Display only: mark discarded squares. Default off
+  hideChitsOnPlay?: boolean;     // Display only: hide the chits after placing. Default off
+  randomSharePrices?: boolean;   // Original "Random Share Costs". Default off
+  randomDividends?: boolean;     // Default off
 }
 
 export interface GameState {
   config: GameConfig;
   board: CellState[][];
-  tilePool: TileCoord[];
+  tilePool: TileCoord[]; // Chits still to be drawn, next one first
+  tileReserve?: TileCoord[]; // Squares left over because blanks were drawn in their place
   companies: Record<CompanyId, CompanyState>;
   players: PlayerState[];
   activePlayerIndex: number;
@@ -163,6 +188,11 @@ export interface GameState {
   pendingMerger: PendingMergerState | null;
   turnPurchasedSharesCount: number;
   turnSoldShares: Record<CompanyId, number>;
+  turnPurchasedShares?: Record<CompanyId, number>;
+  turnNumber?: number;     // Turns finished since the start of the game
+  emptyPoolTurns?: number; // Turns started since the last chit was drawn
+  mergerReports?: MergerReport[]; // Mergers of the current turn, oldest first
+  finalStandings?: FinalStanding[] | null;
   lastDividendPayout?: DividendPayout | null;
   history: GameAction[];
   winnerPlayerId: string | null;

@@ -14,7 +14,12 @@ import {
   isValidCoord,
   coordToString,
   stringToCoord,
+  createDrawPile,
+  formatSquare,
+  parseSquare,
+  isCompanySafe,
 } from '../board';
+import { createRng } from '../random';
 
 describe('Board Adjacency & Move Classification', () => {
   it('correctly finds adjacent coordinates within bounds', () => {
@@ -61,7 +66,7 @@ describe('Board Adjacency & Move Classification', () => {
     const board = createEmptyBoard(10, 12);
     board[2]![2] = { type: 'company', companyId: 'american' };
     board[2]![4] = { type: 'unincorporated' };
-    board[2]![5] = { type: 'unincorporated' };
+    board[2]![5] = { type: 'unincorporated' }; // Not adjacent: stays a single square (1008:1abd)
     const companies = {
       american: { id: 'american', size: 2, isSafe: false, isActive: true } as any,
     };
@@ -69,24 +74,19 @@ describe('Board Adjacency & Move Classification', () => {
     expect(result.type).toBe('expansion');
     if (result.type === 'expansion') {
       expect(result.companyId).toBe('american');
-      expect(result.connectedCoords).toHaveLength(3);
-      expect(result.connectedCoords).toContainEqual({ row: 2, col: 3 });
-      expect(result.connectedCoords).toContainEqual({ row: 2, col: 4 });
-      expect(result.connectedCoords).toContainEqual({ row: 2, col: 5 });
+      expect(result.connectedCoords).toEqual([{ row: 2, col: 3 }, { row: 2, col: 4 }]);
     }
   });
 
   it('classifies company founding when touching unincorporated tiles and populates connectedCoords', () => {
     const board = createEmptyBoard(10, 12);
     board[2]![2] = { type: 'unincorporated' };
-    board[2]![1] = { type: 'unincorporated' };
+    board[2]![1] = { type: 'unincorporated' }; // Not adjacent: does not join (1008:51fd)
     const result = classifyMove(board, { row: 2, col: 3 }, {}, 11);
     expect(result.type).toBe('founding');
     if (result.type === 'founding') {
-      expect(result.connectedCoords).toHaveLength(3);
-      expect(result.connectedCoords).toContainEqual({ row: 2, col: 3 });
-      expect(result.connectedCoords).toContainEqual({ row: 2, col: 2 });
-      expect(result.connectedCoords).toContainEqual({ row: 2, col: 1 });
+      expect(result.connectedCoords).toEqual([{ row: 2, col: 3 }, { row: 2, col: 2 }]);
+      expect(result.blocked).toBe(false);
     }
   });
 
@@ -106,19 +106,27 @@ describe('Board Adjacency & Move Classification', () => {
     }
   });
 
-  it('detects dead tile when move would merge two safe companies', () => {
-    const board = createEmptyBoard(10, 12);
+  it('allows mergers between companies of any size: there are no safe companies', () => {
+    const board = createEmptyBoard(12, 15);
     board[2]![2] = { type: 'company', companyId: 'american' };
     board[2]![4] = { type: 'company', companyId: 'imperial' };
     const companies = {
-      american: { id: 'american', size: 12, isSafe: true, isActive: true } as any,
-      imperial: { id: 'imperial', size: 15, isSafe: true, isActive: true } as any,
+      american: { id: 'american', size: 40, isActive: true } as any,
+      imperial: { id: 'imperial', size: 60, isActive: true } as any,
     };
-    const dead = isTileDead(board, { row: 2, col: 3 }, companies, 11);
-    expect(dead).toBe(true);
+    expect(isTileDead(board, { row: 2, col: 3 }, companies)).toBe(false);
+    expect(classifyMove(board, { row: 2, col: 3 }, companies, 11).type).toBe('merger');
+    expect(isCompanySafe(companies.imperial, 11)).toBe(false);
+  });
 
-    const result = classifyMove(board, { row: 2, col: 3 }, companies, 11);
-    expect(result.type).toBe('illegal_safe_merger');
+  it('blocks a chit only if it would found a ninth company (1008:38c8)', () => {
+    const board = createEmptyBoard(12, 15);
+    board[2]![2] = { type: 'unincorporated' };
+    const active = Object.fromEntries('abcdefgh'.split('').map((id) => [id, { id, isActive: true } as any]));
+    expect(isTileDead(board, { row: 2, col: 3 }, active)).toBe(true);
+    expect(isTileDead(board, { row: 5, col: 5 }, active)).toBe(false);
+    active.h = { ...active.h, isActive: false };
+    expect(isTileDead(board, { row: 2, col: 3 }, active)).toBe(false);
   });
 
   it('classifies expansion when touching multiple tiles of the same company', () => {
@@ -249,12 +257,6 @@ describe('Board Adjacency & Move Classification', () => {
     expect(pool26[0]).toEqual({ row: 0, col: 0 });
     expect(pool26[675]).toEqual({ row: 25, col: 25 });
 
-    // With wildcard blanks
-    const poolWithBlanks = generateTilePool(10, 12, true);
-    expect(poolWithBlanks).toHaveLength(124);
-    const blanks = poolWithBlanks.filter((t) => t.isBlank);
-    expect(blanks).toHaveLength(4);
-
     // isValidCoord
     expect(isValidCoord({ row: 0, col: 0 }, 10, 12)).toBe(true);
     expect(isValidCoord({ row: 9, col: 11 }, 10, 12)).toBe(true);
@@ -265,6 +267,26 @@ describe('Board Adjacency & Move Classification', () => {
     // Aliases
     expect(coordToString({ row: 3, col: 7 })).toBe('D-8');
     expect(stringToCoord('D-8')).toEqual({ row: 3, col: 7 });
+  });
+
+  it('names squares as the original does: column letter, row number', () => {
+    expect(formatSquare({ row: 11, col: 14 })).toBe('O12');
+    expect(parseSquare('O12')).toEqual({ row: 11, col: 14 });
+    expect(parseSquare('P1', 12, 15)).toBeNull();
+  });
+
+  it('draws a blank with a chance of 1 in 80, using up one draw each time (1008:21eb)', () => {
+    const { pool, reserve } = createDrawPile(26, 26, true, createRng(5));
+    const blanks = pool.filter((t) => t.isBlank).length;
+    expect(pool).toHaveLength(676);
+    expect(reserve).toHaveLength(blanks);
+    let total = 0;
+    const rng = createRng(6);
+    for (let i = 0; i < 60; i++) {
+      total += createDrawPile(26, 26, true, rng).pool.filter((t) => t.isBlank).length;
+    }
+    expect(total / (60 * 676)).toBeCloseTo(1 / 80, 2);
+    expect(createDrawPile(12, 15, false, rng).pool.some((t) => t.isBlank)).toBe(false);
   });
 
   it('provides comprehensive 4-way neighbor details including edges', () => {

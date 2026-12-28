@@ -10,6 +10,7 @@ import {
   calculateCompanyDividend,
   calculatePlayerDividends,
 } from '../market';
+import { CLASSIC_COMPANIES } from '../config';
 import type { CompanyDefinition, CompanyState, PlayerState, SharePurchase, ShareSale } from '../types';
 
 describe('Stock Market & Pricing Formulas', () => {
@@ -52,15 +53,20 @@ describe('Stock Market & Pricing Formulas', () => {
     // Size 5 (+3 deltas)
     expect(calculateSharePrice(lowDef, 5)).toBe(500);
 
-    // Size 11 (Safe threshold: +9 deltas)
-    expect(calculateSharePrice(lowDef, 11)).toBe(200 + 9 * 100); // 1100
-    expect(calculateSharePrice(midDef, 11)).toBe(300 + 9 * 100); // 1200
-    expect(calculateSharePrice(highDef, 11)).toBe(400 + 9 * 100); // 1300
+    // The cap is 45 squares (1008:4c3f), not 41
+    expect(calculateSharePrice(lowDef, 41)).toBe(200 + 39 * 100);
+    expect(calculateSharePrice(lowDef, 45)).toBe(200 + 43 * 100);
+    expect(calculateSharePrice(lowDef, 46)).toBe(200 + 43 * 100);
+  });
 
-    // Size 41+ (Cap at 41 tiles: 2 + 39 = 41)
-    expect(calculateSharePrice(lowDef, 41)).toBe(200 + 39 * 100); // 4100
-    expect(calculateSharePrice(lowDef, 50)).toBe(4100); // capped
-    expect(calculateSharePrice(highDef, 45)).toBe(400 + 39 * 100); // 4300 capped
+  it('has the prices the running original shows', () => {
+    const price = (id: string, size: number): number =>
+      calculateSharePrice(CLASSIC_COMPANIES.find((c) => c.id === id)!, size);
+    expect([2, 3, 7, 45].map((n) => price('imperial', n))).toEqual([40, 42, 50, 126]);
+    expect([2, 3, 4, 45].map((n) => price('american', n))).toEqual([20, 23, 26, 149]);
+    expect(price('purple', 2)).toBe(7.5);
+    expect(price('purple', 3)).toBeCloseTo(10.65, 2);
+    expect(price('purple', 45)).toBeCloseTo(142.87, 2);
   });
 
   it('calculates player net worth including cash and stock values', () => {
@@ -159,7 +165,7 @@ describe('Stock Market & Pricing Formulas', () => {
     expect(result.companies.american?.availableShares).toBe(20);
   });
 
-  it('supports multi-company share purchases up to maxSharesPerPurchase limit', () => {
+  it('supports multi-company share purchases within the purchase limit, which counts per company', () => {
     const player: PlayerState = {
       id: 'p1',
       name: 'Player 1',
@@ -188,9 +194,9 @@ describe('Stock Market & Pricing Formulas', () => {
       { companyId: 'royal', count: 1 },
     ];
 
-    expect(canBuyShares(player, companies, defs, purchases, 3)).toBe(true);
+    expect(canBuyShares(player, companies, defs, purchases, 2)).toBe(true);
 
-    const result = buyShares(player, companies, defs, purchases, 3);
+    const result = buyShares(player, companies, defs, purchases, 2);
     expect(result.success).toBe(true);
     // Cost = 2 * 200 + 1 * 400 = 800. Cash = 5000 - 800 = 4200.
     expect(result.totalCost).toBe(800);
@@ -201,7 +207,7 @@ describe('Stock Market & Pricing Formulas', () => {
     expect(result.companies.royal?.availableShares).toBe(4);
   });
 
-  it('rejects purchase when requested shares exceed maxSharesPerPurchase', () => {
+  it('rejects purchase beyond the purchase limit', () => {
     const player: PlayerState = {
       id: 'p1',
       name: 'Player 1',
@@ -222,7 +228,7 @@ describe('Stock Market & Pricing Formulas', () => {
 
     const result = buyShares(player, { american: company }, { american: lowDef }, purchases, 3);
     expect(result.success).toBe(false);
-    expect(result.error).toMatch(/exceed/i);
+    expect(result.error).toMatch(/limit/i);
     expect(result.player.cash).toBe(10000);
   });
 
@@ -450,48 +456,36 @@ describe('Stock Market & Pricing Formulas', () => {
   });
 
   describe('Dividends System', () => {
-    it('calculates company dividend yield proportionally to share price', () => {
-      const highWithYield: CompanyDefinition = {
-        ...highDef,
-        dividendYield: 0.125, // 12.5% for high tier
-      };
-      const lowWithYield: CompanyDefinition = {
-        ...lowDef,
-        dividendYield: 0.067, // 6.7% for low tier
-      };
+    const byId = Object.fromEntries(CLASSIC_COMPANIES.map((c) => [c.id, c]));
 
-      // Royal at size 2 has price $400. 12.5% of 400 = $50 per share
-      expect(calculateCompanyDividend(highWithYield, 2)).toBe(50);
-
-      // American at size 2 has price $200. 6.7% of 200 = round(13.4) = $13 per share
-      expect(calculateCompanyDividend(lowWithYield, 2)).toBe(13);
-
-      // Inactive company (size 0) yields $0
-      expect(calculateCompanyDividend(highWithYield, 0)).toBe(0);
+    it('pays the dividends the running original shows (1008:4c3f)', () => {
+      expect(calculateCompanyDividend(byId.imperial!, 0)).toBe(0);
+      expect(calculateCompanyDividend(byId.imperial!, 2)).toBeCloseTo(1.5, 4);
+      expect(calculateCompanyDividend(byId.imperial!, 3)).toBeCloseTo(1.5875, 4);
+      expect(calculateCompanyDividend(byId.imperial!, 7)).toBeCloseTo(1.9375, 4);
+      expect(calculateCompanyDividend(byId.imperial!, 60)).toBeCloseTo(5.2625, 4);
+      expect(calculateCompanyDividend(byId.american!, 2)).toBeCloseTo(0.2, 6);
+      expect(calculateCompanyDividend(byId.american!, 4)).toBeCloseTo(0.26, 6);
+      expect(calculateCompanyDividend(byId.purple!, 2)).toBeCloseTo(0.075, 6);
     });
 
-    it('calculates total dividends for a player across active companies', () => {
-      const defs = {
-        american: { ...lowDef, dividendYield: 0.067 },
-        royal: { ...highDef, dividendYield: 0.125 },
-      };
-      const player: PlayerState = {
-        id: 'p1',
-        name: 'Player 1',
-        isAi: false,
-        cash: 1000,
-        shares: { american: 10, royal: 4 },
-        hand: [],
-      };
-      const companies: Record<string, CompanyState> = {
-        american: { id: 'american', size: 2, isActive: true } as any, // $13 per share * 10 = $130
-        royal: { id: 'royal', size: 2, isActive: true } as any, // $50 per share * 4 = $200
-      };
+    it('uses the rolled base and growth with Random Dividends', () => {
+      const def = { ...byId.imperial!, dividendBase: 3, dividendDelta: 0.5 };
+      expect(calculateCompanyDividend(def, 3)).toBe(3);
+      expect(calculateCompanyDividend(def, 5)).toBe(4);
+    });
 
-      const result = calculatePlayerDividends(player, companies, defs);
-      expect(result.totalDividend).toBe(330);
-      expect(result.breakdown.american).toBe(130);
-      expect(result.breakdown.royal).toBe(200);
+    it('adds up dividends without rounding: 51 American shares at $26 pay $13.26', () => {
+      const player = { id: 'p1', shares: { american: 51, imperial: 10, purple: 4 } } as any;
+      const companies: Record<string, CompanyState> = {
+        american: { id: 'american', size: 4, isActive: true } as any,
+        imperial: { id: 'imperial', size: 2, isActive: true } as any,
+        purple: { id: 'purple', size: 0, isActive: false } as any,
+      };
+      const result = calculatePlayerDividends(player, companies, CLASSIC_COMPANIES);
+      expect(result.breakdown.american).toBeCloseTo(13.26, 6);
+      expect(result.totalDividend).toBeCloseTo(28.26, 6);
+      expect(result.breakdown.purple).toBeUndefined();
     });
   });
 });

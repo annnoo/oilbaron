@@ -156,12 +156,27 @@ describe('Engine Persistence (Save & Load)', () => {
 
     it('supports unwrapping envelope format with version and savedAt', () => {
       const envelope = {
-        version: 1,
+        version: 2,
         savedAt: new Date().toISOString(),
         state: sampleState,
       };
       const restored = deserializeGameState(JSON.stringify(envelope));
       expect(restored.players[0]!.name).toBe('Alice');
+    });
+  });
+
+  describe('saves of the old rules', () => {
+    it('rejects save format 1 and states without the turn counters', () => {
+      expect(() => deserializeGameState(JSON.stringify({ version: 1, state: sampleState }))).toThrow(/save format 1/);
+      const { turnNumber: _, ...old } = sampleState;
+      expect(() => deserializeGameState(JSON.stringify(old))).toThrow(/turnNumber/);
+      const modern = { ...sampleState, config: { ...sampleState.config, ruleset: 'modern_balanced' } };
+      expect(() => deserializeGameState(JSON.stringify(modern))).toThrow(/ruleset/);
+    });
+
+    it('restores a game exactly and lets it go on the same way', () => {
+      const restored = deserializeGameState(serializeGameState(sampleState));
+      expect(restored).toEqual(sampleState);
     });
   });
 
