@@ -1,5 +1,5 @@
 # Game binaries and proprietary original files
-game/
+/game/
 
 # Ghidra project files and lock databases
 *.gpr
