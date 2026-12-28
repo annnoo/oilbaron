@@ -93,7 +93,8 @@ export class App {
   again(): void {
     if (!this.setup) return this.newGame();
     const { config, players, hide } = this.setup;
-    const list: PlayerInit[] = players.filter((p) => p.kind !== 'none').map((p, i) => ({ id: `p${i + 1}`, name: p.name, isAi: p.kind !== 'human', aiDifficulty: p.kind === 'human' ? undefined : (p.kind as 'dumb' | 'smart') }));
+    const humans = players.filter((p) => p.kind === 'human').length;
+    const list: PlayerInit[] = players.filter((p) => p.kind !== 'none').map((p, i) => ({ id: `p${i + 1}`, name: humans > 1 && p.name.trim() === 'You' ? 'Player 1' : p.name.trim(), isAi: p.kind !== 'human', aiDifficulty: p.kind === 'human' ? undefined : (p.kind as 'dumb' | 'smart') }));
     void this.play(newGame(config, list), { hideAfterPlacement: hide });
   }
   startTutorial(): void {

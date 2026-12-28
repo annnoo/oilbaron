@@ -285,7 +285,7 @@ export class BoardScene extends Phaser.Scene {
     const c = this.cell;
     const [x, y] = this.center(at);
     const box = this.add.container(x, y).setDepth(D.things + at.row + (look.hq ? 0.5 : 0));
-    const small = c / this.dpr < 27;
+    const small = this.tiny;
     const view: CellView = { look, box, phase: at.row * 1.7 + at.col * 2.3 };
     if (!small || !look.company) {
       box.add(this.add.image(0, c * 0.03, look.tex).setOrigin(0.5, 1).setScale((c / 256) * (look.hq ? 1.06 : 0.94)));
@@ -388,7 +388,7 @@ export class BoardScene extends Phaser.Scene {
     if (settings.showDiscarded) for (const t of discardedSquares(this.state)) if (!mine.has(key(t))) this.crosses.push(put(t, 'discarded', 0.7, D.marks));
     if (settings.mergerWatch)
       for (const m of mergerSpots(this.state)) if (!m.blocked && !mine.has(key(m.at))) this.spots.push(put(m.at, 'spot', 0.5, D.marks).setAlpha(0.8));
-    for (const m of this.handMarks) this.marks.push(put(m.at, `mark-${m.kind}`, 0.7, D.marks + 1));
+    for (const m of this.handMarks) this.marks.push(put(m.at, `mark-${m.kind}`, this.markSize, D.marks + 1));
   }
 
   select(at: TileCoord | null, legal: boolean, company: CompanyId | null = null): void {
@@ -400,15 +400,23 @@ export class BoardScene extends Phaser.Scene {
     }
     const c = this.cell;
     const [x, y] = this.center(at);
-    this.ring.setPosition(x, y - c / 2).setDisplaySize(c * 1.12, c * 1.12).setTint(legal ? 0xffffff : 0xb0a090).setVisible(true);
+    this.ring.setPosition(x, y - c / 2).setDisplaySize(c * (this.tiny ? 1.5 : 1.12), c * (this.tiny ? 1.5 : 1.12)).setTint(legal ? 0xffffff : 0xb0a090).setVisible(true);
     this.ghost
       .setTexture(company ? `derrick-${company}` : 'wildcat')
       .setPosition(x, y + c * 0.03)
       .setScale((c / 256) * 0.94)
-      .setVisible(legal && c / this.dpr >= 27);
+      .setVisible(legal && !this.tiny);
   }
 
   /* ---------- animation ---------- */
+
+  /** On very large fields the squares are too small for buildings. */
+  private get tiny(): boolean {
+    return this.cell / this.dpr < 27;
+  }
+  private get markSize(): number {
+    return this.tiny ? 1 : 0.7;
+  }
 
   private wait(ms: number): Promise<void> {
     return new Promise((r) => (ms <= 0 ? r() : setTimeout(r, ms)));
@@ -511,7 +519,7 @@ export class BoardScene extends Phaser.Scene {
       this.ring.setAlpha(0.72 + 0.28 * Math.sin(time * 0.006));
       this.ghost.setAlpha(0.62 + 0.14 * Math.sin(time * 0.006));
     }
-    this.marks.forEach((m, i) => m.setScale((this.cell / 128) * (0.7 + 0.025 * Math.sin(time * 0.004 + i))));
+    this.marks.forEach((m, i) => m.setScale((this.cell / 128) * (this.markSize + 0.025 * Math.sin(time * 0.004 + i))));
     const w = this.scale.width;
     this.clouds.forEach((c, i) => {
       c.x += delta * 0.006 * (1 + i * 0.2);
