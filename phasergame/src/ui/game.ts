@@ -646,7 +646,7 @@ export class GameScreen {
             h('small', null, `${c.size} wells · pays ${rate(dividend(s, d.id))}`, near.size > 0 && h('span', { class: 'near', title: `One chit away from merging with ${joinNames([...near].map((x) => companyName(s, x)))}` }, kindIcon('merge'), [...near].slice(0, 2).map((x) => emblem(x)))),
             h('div', { class: 'own' },
               top.length ? top.slice(0, 2).map((p, i) => h('span', { class: i === 0 || tie ? 'lead' : '', title: `${p.name}: ${num(p.shares[d.id]!)} shares${i === 0 ? (tie ? ', tied for the lead' : ', largest owner') : ''}` }, playerHat(s, p), short(p.shares[d.id]!))) : h('span', { class: 'none' }, 'no owners'),
-              h('span', { class: 'left-n' }, c.availableShares > 0 ? `${short(c.availableShares)} ${c.availableShares < 1000 ? 'for sale' : 'free'}` : 'sold out'))),
+              h('span', { class: 'left-n' }, c.availableShares >= 100_000 ? '' : c.availableShares > 0 ? `${short(c.availableShares)} ${c.availableShares < 1000 ? 'for sale' : 'free'}` : 'sold out'))),
           h('div', { class: 'co-p' }, h('strong', { data: { n: String(price(s, d.id)), k: `p-${d.id}` } }, rate(price(s, d.id))), h('small', { class: own ? 'mine' : '' }, own ? `you: ${short(own)}` : 'you: 0'))));
     });
     this.right.replaceChildren(
