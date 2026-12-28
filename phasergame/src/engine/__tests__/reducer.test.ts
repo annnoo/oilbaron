@@ -246,6 +246,11 @@ describe('Blanks', () => {
     expect(() => blankTo(s, 'K6')).toThrow(/occupied/);
   });
 
+  it('cannot found a ninth company', () => {
+    const s = position({ config, board: { ...ALL_EIGHT, D9: 'single' }, players: [{ hand: ['BNK'] }, {}] });
+    expect(() => blankTo(s, 'D10')).toThrow(/all companies/);
+  });
+
   it('takes the chit of its square out of the pool', () => {
     const s = position({ config, players: [{ hand: ['BNK'] }, {}] });
     const target = s.tilePool.find((t) => !t.isBlank)! as HandTile;
