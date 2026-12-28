@@ -58,7 +58,7 @@ export class App {
         h('div', { class: 'logo' }, h('div', { class: 'logo-top' }, 'Anno 1910'), h('h1', null, h('span', null, 'Oil'), h('span', null, 'Baron')), h('p', null, 'Drill wells. Found companies. Own the field.')),
         h('nav', { class: 'menu' },
           auto ? b('Continue', `${auto.state.players.map((p) => p.name).join(', ')}`, () => this.resume(auto), true) : null,
-          b('First game', 'Learn by playing, about ten minutes', () => this.startTutorial(), !auto && !veteran),
+          b('First game', 'Learn by playing against one rival', () => this.startTutorial(), !auto && !veteran),
           b('New game', 'Choose barons and options', () => this.newGame(), !auto && veteran),
           b('Load game', 'Open a saved game', () => this.saves('load')),
           h('div', { class: 'row' }, button('Rules', () => helpDialog(null), { key: 'H' }), button('Settings', () => this.settings()))),

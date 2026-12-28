@@ -78,6 +78,10 @@ else {
 }
 await page.waitForSelector('.game');
 await page.waitForTimeout(700);
+if (await has('.handover')) {
+  await once('next-player');
+  await click('.dlg .btn.primary');
+}
 if (pace !== 'Normal') await click(`.top .seg >> text=${pace}`);
 
 const start = Date.now();

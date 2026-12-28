@@ -14,13 +14,15 @@ const lessonBox = (l: Lesson | null): HTMLElement | false => l !== null && h('di
 /** Who owns a company, as one bar with a hat and a number on every part. */
 export function ownershipBar(s: GameState, id: CompanyId, shares: (p: PlayerState) => number, free: number): HTMLElement {
   const total = s.players.reduce((n, p) => n + shares(p), 0) + Math.max(0, free);
+  // The barons' parts are in proportion to each other; unsold shares would squeeze them to nothing.
+  const held = Math.max(1, s.players.reduce((n, p) => n + shares(p), 0));
   const parts = s.players
     .map((p, i) => ({ p, i, n: shares(p) }))
     .filter((x) => x.n > 0)
     .sort((a, b) => b.n - a.n);
   return h('div', { class: 'obar', role: 'img', 'aria-label': `${companyName(s, id)}: ${parts.map((x) => `${x.p.name} ${x.n}`).join(', ')}, for sale ${free}` },
-    parts.map((x) => h('div', { style: `flex:${x.n / total};--c:${seatColor(x.i)}`, title: `${x.p.name}: ${num(x.n)} shares (${Math.round((100 * x.n) / total)}%)` }, playerHat(s, x.p), h('b', null, short(x.n)))),
-    free > 0 && h('div', { class: 'free', style: `flex:${free / total}`, title: `${num(free)} shares for sale` }, h('b', null, short(free)), h('small', null, 'for sale')));
+    parts.map((x) => h('div', { style: `flex:${x.n / held};--c:${seatColor(x.i)}`, title: `${x.p.name}: ${num(x.n)} shares (${Math.round((100 * x.n) / total)}%)` }, playerHat(s, x.p), h('b', null, short(x.n)))),
+    free > 0 && h('div', { class: 'free', title: `${num(free)} shares for sale` }, h('b', null, short(free)), h('small', null, 'for sale')));
 }
 
 function stepper(value: number, max: number, onchange: (n: number) => void, label: string, step = 1): { el: HTMLElement; set(v: number, max?: number): void } {

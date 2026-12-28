@@ -395,3 +395,16 @@ input[type='text'], .opt input { background: #fffaea; border: .12rem solid var(-
 .chit.gone { background: rgb(20 10 4 / .35); border: .1rem dashed #a98a55; box-shadow: none; pointer-events: none; }
 .slot:disabled { opacity: .6; cursor: not-allowed; }
 .old { margin-left: .5rem; padding: .05rem .45rem; border-radius: 1rem; background: #7a2415; color: #fff8e6; font-size: .78rem; font-style: normal; font-weight: 600; }
+
+/* Eight active companies must fit without scrolling, names in full. */
+.right > ul { gap: .16rem; }
+.co-b { grid-template-columns: 2.1rem 1fr auto; gap: .4rem; padding-block: .06rem .08rem; }
+.co-b > .emblem { width: 2.1rem; height: 2.1rem; }
+.co-m b { font-size: .86rem; line-height: 1.05; }
+.co-m small { line-height: 1.08; }
+.own { margin-top: 0; line-height: 1.1; }
+.co-p strong { font-size: 1rem; line-height: 1.15; }
+.obar .free { flex: 0 0 auto; padding: 0 .9rem; }
+.obar > div:not(.free) { min-width: 3.6rem; }
+.deflist dt { margin-top: 0; line-height: 1.2; } .deflist dd { line-height: 1.2; margin-bottom: .36rem; }
+.why + .slots { margin-top: .8rem; }

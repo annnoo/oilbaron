@@ -88,7 +88,7 @@ export function newGameDialog(last: Setup | null, start: (s: Setup) => void): vo
             number('cash', 'Starting cash', c.startingCash, LIMITS.cash.min, LIMITS.cash.max, 'More cash means less luck early on'),
             number('shares', 'Share limit', c.totalSharesPerCompany, LIMITS.shares.min, LIMITS.shares.max, 'Shares of each company that can be bought'),
             check('purchase', 'Purchase limit', cap !== null, 'Limits how much one baron can buy in a turn', () => (nums.buy!.disabled = !checks.purchase!.checked)),
-            number('buy', 'Shares per company and turn', cap ?? base.maxSharesPerPurchase, LIMITS.purchase.min, LIMITS.shares.max, 'Used with the purchase limit')),
+            number('buy', 'Shares per turn', cap ?? base.maxSharesPerPurchase, LIMITS.purchase.min, LIMITS.shares.max, 'For each company')),
           h('div', null,
             check('div', 'Pay dividends', Boolean(c.payDividends), 'Shares earn a little cash at the start of your turn'),
             check('rdiv', 'Random dividends', Boolean(c.randomDividends), 'Dividends differ from game to game'),

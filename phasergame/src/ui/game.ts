@@ -621,7 +621,7 @@ export class GameScreen {
   }
   private logLine(s: GameState, e: LogEntry): HTMLElement {
     const seat = e.playerId ? seatOf(s, e.playerId) : -1;
-    return h('li', { class: `k-${e.kind}` }, seat >= 0 ? hat(seat) : emblem(e.companies[0] ?? ''), h('span', null, seat >= 0 && h('b', null, `${s.players[seat]!.name} `), seat >= 0 ? speak(s.players[seat]!.name, e.text) : e.text, '.'));
+    return h('li', { class: `k-${e.kind}` }, seat >= 0 ? hat(seat) : emblem(e.companies[0] ?? ''), h('span', null, seat >= 0 && h('b', null, `${s.players[seat]!.name} `), seat >= 0 ? speak(s.players[seat]!.name, e.text) : e.text, !e.text.endsWith('.') && '.'));
   }
 
   private renderRight(s: GameState): void {
@@ -731,6 +731,8 @@ export class GameScreen {
     const t = this.sel;
     if (!t) {
       if (this.hidden) return this.tell('Your chits are hidden', 'Press I or the Show button to look at them.');
+      const l = this.lessonNow();
+      if (l?.chit) return this.tell('Pick the glowing chit', `Click ${formatCoord(l.chit)} below, or its paper tag on the map.`);
       if (emptyHanded(s)) return this.tell('You have no chits', 'Nothing to place this turn. End your turn; you draw again if chits are left.');
       const kinds = this.me.hand.map((x) => this.kindOf(x));
       if (kinds.every((k) => k === 'blocked')) return this.tell('All your chits are dark', `Each would found a new company, but all ${defs(s).length} are on the field. Pick the one you need least and discard it. The others may work again later.`);
