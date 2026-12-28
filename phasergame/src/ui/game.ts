@@ -6,7 +6,7 @@ import {
   joinNames, mergerSpots, money, num, placeAction, previewMove, price, priceAt, ranking, sameTile, shareholders, worth,
   type CompanyId, type GameAction, type GameState, type MoveKind, type MovePreview, type PlayerState, type TileCoord,
 } from '../game/rules';
-import { Session, type LogEntry, type Step } from '../game/session';
+import { Session, speak, type LogEntry, type Step } from '../game/session';
 import { PACE, setSetting, settings, type Speed } from '../game/settings';
 import { LESSONS, lesson, type Lesson } from '../game/tutorial';
 import { button, confirmBox, emblem, glyphIcon, h, hat, kindIcon, modalOpen, playerHat, seatOf, segmented, toast } from './dom';
@@ -156,7 +156,7 @@ export class GameScreen {
     }
     if (st.founded && pace > 0) {
       sfx.foundCompany();
-      this.banner(companyName(st.next, st.founded), `founded by ${st.actor.name}`, st.founded);
+      this.banner(companyName(st.next, st.founded), `founded by ${st.actor.name === 'You' ? 'you' : st.actor.name}`, st.founded);
       const at = this.findCell(st.next, st.founded);
       if (at) this.board.gusher(at);
     }
@@ -197,7 +197,7 @@ export class GameScreen {
         this.saying = null;
         if (this.session.log.length) {
           sfx.yourTurn();
-          this.banner(this.session.humans > 1 ? `${who.name}, your turn` : 'Your turn', 'Place a chit', null, seatOf(s, who.id));
+          this.banner(this.session.humans > 1 ? `${who.name}, your turn` : 'Your turn', 'Place a chit', null, seatOf(s, who.id), true);
         }
       }
       if (who.id === this.me.id) this.saying = null;
@@ -528,13 +528,13 @@ export class GameScreen {
     this.fx.append(el);
     setTimeout(() => el.remove(), 1700);
   }
-  private banner(big: string, small: string, id: CompanyId | null, seat?: number): void {
+  private banner(big: string, small: string, id: CompanyId | null, seat?: number, mini = false): void {
     this.fx.querySelectorAll('.banner').forEach((b) => b.remove());
     const l = id ? livery(id) : null;
-    const el = h('div', { class: 'banner', style: `--c:${l?.main ?? (seat !== undefined ? seatColor(seat) : '#7a2415')};--ink:${l?.ink ?? '#fff8e6'}` }, id ? emblem(id) : seat !== undefined ? hat(seat) : null, h('div', null, h('strong', null, big), h('span', null, small)));
+    const el = h('div', { class: `banner ${mini ? 'mini' : ''}`, style: `--c:${l?.main ?? (seat !== undefined ? seatColor(seat) : '#7a2415')};--ink:${l?.ink ?? '#fff8e6'}` }, id ? emblem(id) : seat !== undefined ? hat(seat) : null, h('div', null, h('strong', null, big), h('span', null, small)));
     const r = this.field.getBoundingClientRect();
     el.style.left = `${r.x + r.width / 2}px`;
-    el.style.top = `${r.y + r.height * 0.3}px`;
+    el.style.top = `${r.y + r.height * (mini ? 0.1 : 0.24)}px`;
     this.fx.append(el);
     setTimeout(() => el.remove(), 1650);
   }
@@ -593,17 +593,16 @@ export class GameScreen {
       const w = worth(s, p);
       const rank = order.indexOf(p.id) + 1;
       return h('li', { class: `baron ${p.id === now ? 'now' : ''}`, style: `--c:${seatColor(i)}` },
-        hat(i),
+        h('div', { class: 'face' }, hat(i), h('div', { class: `rank r${rank}`, title: `Rank ${rank} by total worth` }, rank)),
         h('div', { class: 'baron-m' },
-          h('div', { class: 'baron-n' }, h('b', null, p.name), h('small', null, p.isAi ? (p.aiDifficulty === 'dumb' ? 'dumb computer' : 'smart computer') : this.session.humans > 1 ? 'human' : 'you')),
+          h('div', { class: 'baron-n' }, h('b', null, p.name), h('small', null, p.isAi ? (p.aiDifficulty === 'dumb' ? 'dumb' : 'smart') : this.session.humans > 1 ? 'human' : 'you')),
           h('div', { class: 'bar' }, h('i', { style: `width:${(100 * w) / best}%` })),
-          h('div', { class: 'baron-w' }, h('span', null, 'Cash ', h('b', { data: { n: String(p.cash), k: `cash-${p.id}` } }, money(p.cash))), h('span', { title: 'Cash plus the value of all shares' }, 'Worth ', h('b', { data: { n: String(w), k: `worth-${p.id}` } }, money(w))))),
-        h('div', { class: `rank r${rank}`, title: `Rank ${rank} by total worth` }, rank));
+          h('div', { class: 'baron-w' }, h('span', null, 'Cash ', h('b', { data: { n: String(p.cash), k: `cash-${p.id}` } }, money(p.cash))), h('span', { title: 'Cash plus the value of all shares' }, 'Worth ', h('b', { data: { n: String(w), k: `worth-${p.id}` } }, money(w))))));
     });
     const l = this.session.busy ? null : this.lessonNow();
     const t = this.tutorial ? (l ?? null) : null;
     this.left.replaceChildren(
-      h('section', { class: 'paper barons' }, h('h3', null, 'Barons'), h('ol', null, cards)),
+      h('section', { class: `paper barons ${s.players.length > 4 ? 'many' : ''}` }, h('h3', null, 'Barons'), h('ol', null, cards)),
       t
         ? h('section', { class: 'paper lesson', 'aria-live': 'polite' },
             h('div', { class: 'lesson-h' }, h('span', null, `Lesson ${t.step} of ${LESSONS}`), button('Skip lessons', () => this.endTutorial(), { small: true })),
@@ -625,7 +624,7 @@ export class GameScreen {
   }
   private logLine(s: GameState, e: LogEntry): HTMLElement {
     const seat = e.playerId ? seatOf(s, e.playerId) : -1;
-    return h('li', { class: `k-${e.kind}` }, seat >= 0 ? hat(seat) : emblem(e.companies[0] ?? ''), h('span', null, seat >= 0 && h('b', null, `${s.players[seat]!.name} `), e.text, '.'));
+    return h('li', { class: `k-${e.kind}` }, seat >= 0 ? hat(seat) : emblem(e.companies[0] ?? ''), h('span', null, seat >= 0 && h('b', null, `${s.players[seat]!.name} `), seat >= 0 ? speak(s.players[seat]!.name, e.text) : e.text, '.'));
   }
 
   private renderRight(s: GameState): void {
@@ -647,16 +646,15 @@ export class GameScreen {
           emblem(d.id, '', d.letter),
           h('div', { class: 'co-m' },
             h('b', null, d.name),
-            h('small', null, `${c.size} wells · pays ${money(dividend(s, d.id))}`, near.size > 0 && h('span', { class: 'near', title: `One chit away from merging with ${joinNames([...near].map((x) => companyName(s, x)))}` }, kindIcon('merge'), [...near].slice(0, 3).map((x) => emblem(x)))),
+            h('small', null, `${c.size} wells · pays ${money(dividend(s, d.id))}`, near.size > 0 && h('span', { class: 'near', title: `One chit away from merging with ${joinNames([...near].map((x) => companyName(s, x)))}` }, kindIcon('merge'), [...near].slice(0, 2).map((x) => emblem(x)))),
             h('div', { class: 'own' },
               top.length ? top.slice(0, 2).map((p, i) => h('span', { class: i === 0 || tie ? 'lead' : '', title: `${p.name}: ${num(p.shares[d.id]!)} shares${i === 0 ? (tie ? ', tied for the lead' : ', largest owner') : ''}` }, playerHat(s, p), num(p.shares[d.id]!))) : h('span', { class: 'none' }, 'no owners'),
               h('span', { class: 'left-n' }, c.availableShares > 0 ? `${num(c.availableShares)} for sale` : 'sold out'))),
           h('div', { class: 'co-p' }, h('strong', { data: { n: String(price(s, d.id)), k: `p-${d.id}` } }, money(price(s, d.id))), h('small', { class: own ? 'mine' : '' }, own ? `you: ${num(own)}` : 'you: 0'))));
     });
     this.right.replaceChildren(
-      h('div', { class: 'mk-h' }, h('h3', null, 'Share market'), h('span', { class: can ? 'open' : 'shut' }, can ? 'Open: pick a company' : 'Opens after your chit')),
+      h('div', { class: 'mk-h' }, h('h3', null, 'Share market'), can ? button('Sell all', () => this.sellAll(), { small: true, id: 'b-sellall', title: 'Sell every share you own' }) : h('span', null, 'Opens after your chit')),
       h('ul', null, rows),
-      h('div', { class: 'mk-f' }, button('Buy or sell', () => this.trade(), { key: 'B', disabled: !can, small: true, id: 'b-trade' }), button('Sell all', () => this.sellAll(), { disabled: !can, small: true, id: 'b-sellall' })),
     );
     this.right.classList.toggle('active', can);
   }
@@ -718,7 +716,7 @@ export class GameScreen {
     const s = this.s;
     if (this.saying && !this.myTurn) {
       const { who, text, companies } = this.saying;
-      return [h('div', { class: 'say' }, playerHat(s, who, 'big'), h('p', null, h('b', null, who.name), ` ${text}`), companies.length > 0 && h('span', { class: 'say-e' }, companies.map((c) => emblem(c))))];
+      return [h('div', { class: 'say' }, playerHat(s, who, 'big'), h('p', null, h('b', null, who.name), ` ${speak(who.name, text)}`), companies.length > 0 && h('span', { class: 'say-e' }, companies.map((c) => emblem(c))))];
     }
     if (!this.myTurn) return [h('div', { class: 'say' }, playerHat(s, decider(s), 'big'), h('p', null, h('b', null, decider(s).name), ' is on the move.'))];
     if (s.phase === 'buy_shares') {

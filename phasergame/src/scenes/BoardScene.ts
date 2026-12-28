@@ -95,7 +95,7 @@ export class BoardScene extends Phaser.Scene {
         .particles(0, 0, 'dot', { ...p, lifespan: 620, speed: { min: 30, max: 150 }, angle: { min: 190, max: 350 }, gravityY: 160, scale: { start: 0.42, end: 0.9 }, alpha: { start: 0.55, end: 0 }, tint: 0xcaa877 })
         .setDepth(D.fx);
       this.oil = this.add
-        .particles(0, 0, 'dot', { ...p, lifespan: 1250, speed: { min: 260, max: 520 }, angle: { min: 258, max: 282 }, gravityY: 780, scale: { start: 0.42, end: 0.2 }, alpha: { start: 1, end: 0.7 }, tint: 0x1b120c })
+        .particles(0, 0, 'dot', { ...p, lifespan: 820, speed: { min: 260, max: 520 }, angle: { min: 258, max: 282 }, gravityY: 780, scale: { start: 0.42, end: 0.2 }, alpha: { start: 1, end: 0.7 }, tint: 0x1b120c })
         .setDepth(D.fx);
       for (let i = 0; i < 4; i++) this.clouds.push(this.add.image(0, 0, 'dot').setDepth(D.fx - 3).setAlpha(0.13).setTint(0x2a1c10));
       this.relayout();
@@ -191,11 +191,11 @@ export class BoardScene extends Phaser.Scene {
     g.clear();
     const m = c * 0.12;
     g.fillStyle(0x2a1a10, 0.28).fillRoundedRect(this.ox - m + 3, this.oy - m + 6, w + 2 * m, h + 2 * m, m);
-    g.fillStyle(0xf2dfae, 0.34).fillRoundedRect(this.ox - m, this.oy - m, w + 2 * m, h + 2 * m, m);
+    g.fillStyle(0xfbeec6, 0.52).fillRoundedRect(this.ox - m, this.oy - m, w + 2 * m, h + 2 * m, m);
     for (let r = 0; r < rows; r++)
-      for (let k = 0; k < cols; k++) if ((r + k) % 2 === 0) g.fillStyle(0x6b4420, 0.075).fillRect(this.ox + k * c, this.oy + r * c, c, c);
+      for (let k = 0; k < cols; k++) if ((r + k) % 2 === 0) g.fillStyle(0x8a6330, 0.1).fillRect(this.ox + k * c, this.oy + r * c, c, c);
     const t = Math.max(1, c * 0.022);
-    g.lineStyle(t, 0x5b3a1c, 0.34);
+    g.lineStyle(t, 0x5b3a1c, 0.42);
     for (let r = 1; r < rows; r++) g.lineBetween(this.ox, this.oy + r * c, this.ox + w, this.oy + r * c);
     for (let k = 1; k < cols; k++) g.lineBetween(this.ox + k * c, this.oy, this.ox + k * c, this.oy + h);
     // survey stakes on the parcel corners
@@ -296,8 +296,8 @@ export class BoardScene extends Phaser.Scene {
       }
     }
     if (look.company && (small || !look.hq)) {
-      const size = small ? c * 0.84 : c * 0.46;
-      box.add(this.add.image(small ? 0 : -c * 0.25, small ? -c / 2 : -c * 0.25, `emblem-${look.company}`).setDisplaySize(size, size));
+      const size = small ? c * 0.84 : c * 0.5;
+      box.add(this.add.image(small ? 0 : -c * 0.23, small ? -c / 2 : -c * 0.24, `emblem-${look.company}`).setDisplaySize(size, size));
     }
     return view;
   }
@@ -336,8 +336,8 @@ export class BoardScene extends Phaser.Scene {
         continue;
       }
       const l = livery(id);
-      g.fillStyle(hex(l.main), 0.8).fillRect(x, y, c, c);
-      g.fillStyle(hex(l.light), 0.2).fillRect(x, y, c, c * 0.5);
+      g.fillStyle(hex(l.light), 0.94).fillRect(x, y, c, c);
+      g.fillStyle(hex(l.main), 0.22).fillRect(x, y + c * 0.55, c, c * 0.45);
     }
     const edge = (width: number, inset: number, color: (id: string) => number): void => {
       for (const [k, id] of this.owners) {
@@ -362,8 +362,8 @@ export class BoardScene extends Phaser.Scene {
         if (!e) g.fillRect(x + c - inset - h, y0 - h, width, y1 - y0 + width);
       }
     };
-    edge(c * 0.1, c * 0.03, (id) => hex(livery(id).dark));
-    edge(c * 0.035, c * 0.1, (id) => hex(livery(id).light));
+    edge(c * 0.12, c * 0.09, (id) => hex(livery(id).main));
+    edge(c * 0.05, c * 0.025, (id) => hex(livery(id).dark));
   }
 
   /* ---------- hand markers, selection, merger watch ---------- */

@@ -186,7 +186,7 @@ export function disposeDialog(s: GameState, l: Lesson | null, done: (c: { sell: 
     out.keep.textContent = num(keep());
     out.keepTxt.textContent = keep() ? 'Worth nothing until the company is founded again.' : 'None kept.';
     out.sellTxt.textContent = `You receive ${money(sell * oldPrice)}`;
-    out.tradeTxt.textContent = trade ? `You receive ${num(trade / 2)} shares, worth ${money((trade / 2) * newPrice)}` : `2 old shares become 1 share of ${nm(win)}`;
+    out.tradeTxt.textContent = trade ? `You receive ${num(trade / 2)} ${trade === 2 ? 'share' : 'shares'}, worth ${money((trade / 2) * newPrice)}` : `2 old shares become 1 share of ${nm(win)}`;
   };
   const set = (a: number, b: number): void => {
     sell = a;
@@ -196,8 +196,8 @@ export function disposeDialog(s: GameState, l: Lesson | null, done: (c: { sell: 
     draw();
   };
   const better = newPrice > 2 * oldPrice ? `Trading pays: one share of ${nm(win)} will be worth ${money(newPrice)}, more than two old shares (${money(2 * oldPrice)}).` : newPrice === 2 * oldPrice ? 'Selling and trading are worth the same today. A traded share can still grow.' : `Selling brings more today: two old shares are ${money(2 * oldPrice)}, one share of ${nm(win)} will be ${money(newPrice)}.`;
-  const m = modal({ title: `${who.name}: your old shares`, cls: 'dispose', closable: false }, lessonBox(l),
-    h('div', { class: 'dp-h' }, emblem(old, 'xl'), h('p', null, h('b', null, nm(old)), ' is gone. You own ', h('b', null, `${num(own)} shares`), ' of it. What do you want to do with them?')),
+  const m = modal({ title: who.name === 'You' ? 'Your old shares' : `${who.name}: your old shares`, cls: 'dispose', closable: false }, lessonBox(l),
+    h('div', { class: 'dp-h' }, emblem(old, 'xl'), h('p', null, h('b', null, nm(old)), ' is gone. You own ', h('b', null, `${num(own)} ${own === 1 ? 'share' : 'shares'}`), ' of it. What do you want to do with them?')),
     settings.hints && h('p', { class: 'advice' }, better),
     h('div', { class: 'dp' },
       h('div', { class: 'dp-r' }, h('div', null, h('b', null, 'Sell'), out.sellTxt), sSell.el, button('Sell the rest', () => set(own - trade, trade), { small: true })),

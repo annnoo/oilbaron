@@ -138,7 +138,7 @@ export class App {
     setTimeout(() => {
       if (ses.closed) return;
       const m = modal({ title: 'The game is over', cls: 'narrow', closable: false },
-        h('p', null, endReason(ses.state)), h('p', null, 'All shares are now counted at their final price.'),
+        h('p', null, endReason(ses.state)), h('p', null, 'The final accounts are being drawn up.'),
         h('footer', { class: 'row end' }, button('See the final ranking', () => { m.close(); this.ranking(s, ses.worths, ses.log); }, { primary: true })));
     }, settings.motion === 'full' ? 900 : 0);
   }
@@ -158,7 +158,7 @@ export class App {
       h('main', { class: 'finale' }, h('section', { class: 'paper sheet' },
         h('header', null, playerHat(s, winner, 'xxl'), h('div', null, h('small', null, 'The richest baron of the field'), h('h1', null, winner.name === 'You' ? 'You win!' : `${winner.name} wins`))),
         h('div', { class: 'fin' },
-          h('table', { class: 'tbl' }, h('thead', null, h('tr', null, ['Rank', 'Name', 'Wealth', 'Founded', 'Bonuses'].map((t) => h('th', null, t)))),
+          h('table', { class: 'tbl final' }, h('thead', null, h('tr', null, ['Rank', 'Name', 'Wealth', 'Founded', 'Bonuses'].map((t) => h('th', null, t)))),
             h('tbody', null, list.map((p, i) => h('tr', { class: i === 0 ? 'win' : '', style: `animation-delay:${0.3 + (list.length - i) * 0.25}s` }, h('td', null, h('span', { class: `rank r${rank(i)}` }, rank(i))), h('td', null, playerHat(s, p), p.name), h('td', null, h('b', null, money(worth(s, p))), h('div', { class: 'bar', style: `--w:${(100 * worth(s, p)) / Math.max(1, top)}%` }, h('i', null))), h('td', null, count(p.id, 'found')), h('td', null, count(p.id, 'bonus')))))),
           h('div', null, h('h3', null, 'Wealth over the game'), wealthChart(s, worths))),
         h('footer', { class: 'row end' }, button('Main menu', () => this.title()), button('New game', () => this.newGame()), button('Play again', () => this.again(), { primary: true })))),
