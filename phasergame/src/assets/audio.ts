@@ -11,6 +11,9 @@ interface Note {
   w?: Wave;
 }
 
+/** Brings the quiet interface sounds up to a comfortable level; the compressor holds the loud ones. */
+const LOUDNESS = 2.4;
+
 class AudioSynthesizer {
   private ctx: BaseAudioContext | null = null;
   private bus: GainNode | null = null;
@@ -38,7 +41,7 @@ class AudioSynthesizer {
   use(c: BaseAudioContext): void {
     this.ctx = c;
     this.bus = c.createGain();
-    this.bus.gain.value = settings.volume;
+    this.bus.gain.value = settings.volume * LOUDNESS;
     const comp = c.createDynamicsCompressor();
     comp.threshold.value = -14;
     this.bus.connect(comp);
@@ -50,7 +53,7 @@ class AudioSynthesizer {
   }
 
   private sync(): void {
-    if (this.bus && this.ctx) this.bus.gain.setTargetAtTime(settings.muted ? 0 : settings.volume, this.ctx.currentTime, 0.05);
+    if (this.bus && this.ctx) this.bus.gain.setTargetAtTime(settings.muted ? 0 : settings.volume * LOUDNESS, this.ctx.currentTime, 0.05);
     if (settings.muted || !settings.ambience) this.ambience(false);
   }
 

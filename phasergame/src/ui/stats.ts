@@ -1,5 +1,5 @@
 import { livery, seatColor } from '../art/palette';
-import { activeCompanies, companyName, defs, dividend, dividendAt, money, num, price, priceAt, ranking, worth, type CompanyId, type GameState } from '../game/rules';
+import { activeCompanies, companyName, defs, dividend, dividendAt, money, num, price, priceAt, ranking, short, worth, type CompanyId, type GameState } from '../game/rules';
 import type { Session } from '../game/session';
 import { ownershipBar } from './dialogs';
 import { button, emblem, h, modal, playerHat, seatOf, segmented } from './dom';
@@ -59,7 +59,7 @@ function graph(s: GameState, unit: 'shares' | 'percent', set: (u: 'shares' | 'pe
         h('div', { class: 'cols' }, s.players.map((p, i) => {
           const n = p.shares[d.id] ?? 0;
           const v = unit === 'shares' ? n / top : all ? n / all : 0;
-          return h('div', { class: 'colm', title: `${p.name}: ${num(n)} shares of ${d.name} (${pct(all ? (100 * n) / all : 0)})` }, n > 0 && h('small', null, unit === 'shares' ? num(n) : pct((100 * n) / all)), h('i', { style: `height:${100 * v}%;background:${seatColor(i)}` }));
+          return h('div', { class: 'colm', title: `${p.name}: ${num(n)} shares of ${d.name} (${pct(all ? (100 * n) / all : 0)})` }, n > 0 && h('small', null, unit === 'shares' ? short(n) : pct((100 * n) / all)), h('i', { style: `height:${100 * v}%;background:${seatColor(i)}` }));
         })),
         h('div', { class: 'grp-n', title: d.name }, emblem(d.id, '', d.letter)));
     })),

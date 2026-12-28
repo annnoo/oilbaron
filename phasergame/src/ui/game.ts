@@ -3,7 +3,7 @@ import { soundEffects as sfx } from '../assets/audio';
 import { livery, seatColor } from '../art/palette';
 import {
   activeCompanies, activePlayer, blankTargets, canDiscard, canPlay, companyName, decider, def, defs, discardAction, dividend, formatCoord,
-  joinNames, mergerSpots, money, num, placeAction, previewMove, price, priceAt, ranking, sameTile, shareholders, worth,
+  joinNames, mergerSpots, money, num, placeAction, previewMove, price, priceAt, ranking, sameTile, short, shareholders, worth,
   type CompanyId, type GameAction, type GameState, type MoveKind, type MovePreview, type PlayerState, type TileCoord,
 } from '../game/rules';
 import { Session, speak, type LogEntry, type Step } from '../game/session';
@@ -648,9 +648,9 @@ export class GameScreen {
             h('b', null, d.name),
             h('small', null, `${c.size} wells · pays ${money(dividend(s, d.id))}`, near.size > 0 && h('span', { class: 'near', title: `One chit away from merging with ${joinNames([...near].map((x) => companyName(s, x)))}` }, kindIcon('merge'), [...near].slice(0, 2).map((x) => emblem(x)))),
             h('div', { class: 'own' },
-              top.length ? top.slice(0, 2).map((p, i) => h('span', { class: i === 0 || tie ? 'lead' : '', title: `${p.name}: ${num(p.shares[d.id]!)} shares${i === 0 ? (tie ? ', tied for the lead' : ', largest owner') : ''}` }, playerHat(s, p), num(p.shares[d.id]!))) : h('span', { class: 'none' }, 'no owners'),
-              h('span', { class: 'left-n' }, c.availableShares > 0 ? `${num(c.availableShares)} for sale` : 'sold out'))),
-          h('div', { class: 'co-p' }, h('strong', { data: { n: String(price(s, d.id)), k: `p-${d.id}` } }, money(price(s, d.id))), h('small', { class: own ? 'mine' : '' }, own ? `you: ${num(own)}` : 'you: 0'))));
+              top.length ? top.slice(0, 2).map((p, i) => h('span', { class: i === 0 || tie ? 'lead' : '', title: `${p.name}: ${num(p.shares[d.id]!)} shares${i === 0 ? (tie ? ', tied for the lead' : ', largest owner') : ''}` }, playerHat(s, p), short(p.shares[d.id]!))) : h('span', { class: 'none' }, 'no owners'),
+              h('span', { class: 'left-n' }, c.availableShares > 0 ? `${short(c.availableShares)} ${c.availableShares < 1000 ? 'for sale' : 'free'}` : 'sold out'))),
+          h('div', { class: 'co-p' }, h('strong', { data: { n: String(price(s, d.id)), k: `p-${d.id}` } }, money(price(s, d.id))), h('small', { class: own ? 'mine' : '' }, own ? `you: ${short(own)}` : 'you: 0'))));
     });
     this.right.replaceChildren(
       h('div', { class: 'mk-h' }, h('h3', null, 'Share market'), can ? button('Sell all', () => this.sellAll(), { small: true, id: 'b-sellall', title: 'Sell every share you own' }) : h('span', null, 'Opens after your chit')),

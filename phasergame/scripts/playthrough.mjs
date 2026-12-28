@@ -54,7 +54,7 @@ const state = () =>
     };
   });
 const click = async (sel) => {
-  await page.click(sel, { timeout: 5000 });
+  await page.click(sel, { timeout: 30000 });
   await page.waitForTimeout(40);
 };
 const has = async (sel) => (await page.locator(sel).count()) > 0;

@@ -1,7 +1,7 @@
 import { soundEffects as sfx } from '../assets/audio';
 import { livery, seatColor } from '../art/palette';
 import {
-  activeCompanies, activePlayer, companyName, decider, def, defs, dividendAt, dividend, maxBuy, maxSell, maxTrade, money, num, price, priceAt,
+  activeCompanies, activePlayer, companyName, decider, def, defs, dividendAt, dividend, maxBuy, maxSell, maxTrade, money, num, price, priceAt, short,
   shareholders, survivorOptions, survivorPriceAfter, whyNoBuy, tryApply,
   type CompanyId, type GameAction, type GameState, type PlayerState,
 } from '../game/rules';
@@ -20,8 +20,8 @@ export function ownershipBar(s: GameState, id: CompanyId, shares: (p: PlayerStat
     .filter((x) => x.n > 0)
     .sort((a, b) => b.n - a.n);
   return h('div', { class: 'obar', role: 'img', 'aria-label': `${companyName(s, id)}: ${parts.map((x) => `${x.p.name} ${x.n}`).join(', ')}, for sale ${free}` },
-    parts.map((x) => h('div', { style: `flex:${Math.max(x.n / total, 0.12)};--c:${seatColor(x.i)}`, title: `${x.p.name}: ${num(x.n)} shares (${Math.round((100 * x.n) / total)}%)` }, playerHat(s, x.p), h('b', null, num(x.n)))),
-    free > 0 && h('div', { class: 'free', style: `flex:${Math.max(free / total, 0.12)}`, title: `${num(free)} shares for sale` }, h('b', null, num(free)), h('small', null, 'for sale')));
+    parts.map((x) => h('div', { style: `flex:${x.n / total};--c:${seatColor(x.i)}`, title: `${x.p.name}: ${num(x.n)} shares (${Math.round((100 * x.n) / total)}%)` }, playerHat(s, x.p), h('b', null, short(x.n)))),
+    free > 0 && h('div', { class: 'free', style: `flex:${free / total}`, title: `${num(free)} shares for sale` }, h('b', null, short(free)), h('small', null, 'for sale')));
 }
 
 function stepper(value: number, max: number, onchange: (n: number) => void, label: string, step = 1): { el: HTMLElement; set(v: number, max?: number): void } {
